@@ -8,16 +8,19 @@
  *
  * Responsibilities
  * - Subscribe to sensor telemetry and actuator acknowledgements.
- * - Evaluate the fire-safety and climate-comfort policies (with hysteresis).
+ * - Evaluate five automation policies with hysteresis.
  * - Orchestrate timed simulation scenarios for every sensor container.
+ * - Record telemetry samples, support replay and run policy dry-runs.
  * - Stream state to the 3D web client over WebSocket.
- * - Expose a small HTTP API for state, scenarios and policy control.
+ * - Expose an HTTP API for state, scenarios, policies and recording.
  */
 
 'use strict';
 
 const http = require('http');
 const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
 const mqtt = require('mqtt');
 const WebSocket = require('ws');
 
@@ -31,7 +34,11 @@ const WS_PORT = Number.parseInt(process.env.WS_PORT || '8080', 10);
 const SIMULATION_TOPIC = process.env.SIMULATION_TOPIC || 'home/simulation/control';
 const SENSOR_STALE_MS = Number.parseInt(process.env.SENSOR_STALE_MS || '12000', 10);
 const MAX_SIMULATION_SECONDS = Number.parseInt(process.env.MAX_SIMULATION_SECONDS || '300', 10);
-const APP_VERSION = '2.0.0';
+const DATA_DIR = process.env.DATA_DIR || './data';
+const RECORDING_FILE = path.join(DATA_DIR, 'telemetry.jsonl');
+const RECORDING_INTERVAL_MS = Number.parseInt(process.env.RECORDING_INTERVAL_MS || '2000', 10);
+const RECORDING_LIMIT = Number.parseInt(process.env.RECORDING_LIMIT || '720', 10);
+const APP_VERSION = '2.1.0';
 const PROCESS_STARTED_AT = new Date().toISOString();
 
 // ---------------------------------------------------------------------------
@@ -74,6 +81,15 @@ const SCENARIOS = {
     defaultDurationSeconds: 60,
     expectedActuators: ['hvac'],
   },
+  evening: {
+    id: 'evening',
+    label: 'Evening Peak',
+    icon: 'EVE',
+    tone: 'warning',
+    description: 'A dark occupied room and a deferrable EV charge test the lighting and peak-demand policies.',
+    defaultDurationSeconds: 45,
+    expectedActuators: ['lighting', 'energy_alert'],
+  },
 };
 
 const DEFAULT_SCENARIO_DURATIONS = Object.fromEntries(
@@ -88,7 +104,7 @@ const DEFAULT_SCENARIO_DURATIONS = Object.fromEntries(
 const POLICY_DEFINITIONS = {
   fire_safety: {
     id: 'fire_safety',
-    name: 'Fire Emergency',
+    name: 'Fire emergency',
     icon: 'FIRE',
     severity: 'safety_critical',
     enabled: true,
@@ -100,7 +116,7 @@ const POLICY_DEFINITIONS = {
   },
   climate_comfort: {
     id: 'climate_comfort',
-    name: 'Climate Comfort',
+    name: 'Climate comfort',
     icon: 'HVAC',
     severity: 'comfort',
     enabled: true,
@@ -110,6 +126,49 @@ const POLICY_DEFINITIONS = {
     description: 'Starts cooling and dehumidification above the comfort envelope and stops after conditions recover.',
     thresholds: { temperatureOn: 28.0, moistureOn: 60.0, temperatureClear: 27.0, moistureClear: 57.0 },
   },
+  air_quality: {
+    id: 'air_quality',
+    name: 'Fresh-air ventilation',
+    icon: 'AIR',
+    severity: 'air_quality',
+    enabled: true,
+    actuator: 'ventilation',
+    onRule: 'air.smoke_level > 40 OR air.co2_ppm > 900',
+    offRule: 'air.smoke_level < 30 AND air.co2_ppm < 800',
+    description: 'Opens the fresh-air vent for moderate smoke or rising CO2, before the fire alarm threshold is reached.',
+    thresholds: { smokeOn: 40, smokeClear: 30, co2On: 900, co2Clear: 800 },
+  },
+  occupancy_lighting: {
+    id: 'occupancy_lighting',
+    name: 'Occupancy lighting',
+    icon: 'LIGHT',
+    severity: 'comfort',
+    enabled: true,
+    actuator: 'lighting',
+    onRule: 'occupancy.occupied == true AND occupancy.lux < 80',
+    offRule: 'occupancy.occupied == false OR occupancy.lux >= 120',
+    description: 'Turns on the living-room lights when someone is present in low ambient light.',
+    thresholds: { luxOn: 80, luxClear: 120 },
+  },
+  peak_demand: {
+    id: 'peak_demand',
+    name: 'Peak-demand advisory',
+    icon: 'ENERGY',
+    severity: 'energy',
+    enabled: true,
+    actuator: 'energy_alert',
+    onRule: 'energy.power_kw > 4.0',
+    offRule: 'energy.power_kw < 3.2',
+    description: 'Raises a peak-demand advisory when whole-home load exceeds 4 kW, for example during EV charging.',
+    thresholds: { powerOn: 4.0, powerClear: 3.2 },
+  },
+};
+const ACTUATOR_META = {
+  alarm: { label: 'Emergency fire alarm', category: 'FIRE_POLICY', onSeverity: 'critical', offSeverity: 'success' },
+  hvac: { label: 'HVAC climate unit', category: 'HVAC_POLICY', onSeverity: 'info', offSeverity: 'info' },
+  ventilation: { label: 'Fresh-air ventilation', category: 'AIR_POLICY', onSeverity: 'info', offSeverity: 'info' },
+  lighting: { label: 'Occupancy lighting', category: 'LIGHTING_POLICY', onSeverity: 'info', offSeverity: 'info' },
+  energy_alert: { label: 'Peak-demand advisory', category: 'ENERGY_POLICY', onSeverity: 'warning', offSeverity: 'info' },
 };
 
 // ---------------------------------------------------------------------------
@@ -118,12 +177,17 @@ const POLICY_DEFINITIONS = {
 const systemState = {
   sensors: {
     climate: { temperature: null, moisture: null, lastUpdated: null, scenario: 'nominal', sensorId: 'sensor-climate' },
-    air: { smoke_level: null, pressure: null, lastUpdated: null, scenario: 'nominal', sensorId: 'sensor-air' },
+    air: { smoke_level: null, co2_ppm: null, pressure: null, lastUpdated: null, scenario: 'nominal', sensorId: 'sensor-air' },
     vision: { fire_found: false, confidence: 0.0, lastUpdated: null, scenario: 'nominal', sensorId: 'sensor-vision' },
+    occupancy: { occupied: false, people: 0, lux: null, lastUpdated: null, scenario: 'nominal', sensorId: 'sensor-occupancy' },
+    energy: { power_kw: null, voltage: null, current_a: null, energy_today_kwh: null, lastUpdated: null, scenario: 'nominal', sensorId: 'sensor-energy' },
   },
   actuators: {
     alarm: { status: 'OFF', trigger: 'STARTUP', lastUpdated: PROCESS_STARTED_AT, policyId: 'fire_safety' },
     hvac: { status: 'OFF', mode: 'IDLE', lastUpdated: PROCESS_STARTED_AT, policyId: 'climate_comfort' },
+    ventilation: { status: 'OFF', mode: 'CLOSED', lastUpdated: PROCESS_STARTED_AT, policyId: 'air_quality' },
+    lighting: { status: 'OFF', mode: 'AMBIENT', lastUpdated: PROCESS_STARTED_AT, policyId: 'occupancy_lighting' },
+    energy_alert: { status: 'OFF', mode: 'NORMAL', lastUpdated: PROCESS_STARTED_AT, policyId: 'peak_demand' },
   },
   policies: {},
   simulation: {
@@ -147,6 +211,9 @@ const systemState = {
     wsClients: 0,
     uptimeSeconds: 0,
     sensorStaleAfterMs: SENSOR_STALE_MS,
+    recordingCount: 0,
+    recordingIntervalMs: RECORDING_INTERVAL_MS,
+    dataDir: DATA_DIR,
   },
 };
 
@@ -218,13 +285,15 @@ function buildState() {
       ...systemState.meta,
       uptimeSeconds: Math.floor((now - Date.parse(PROCESS_STARTED_AT)) / 1000),
       wsClients: typeof wss !== 'undefined' ? wss.clients.size : 0,
+      recordingCount: recording.length,
     },
   };
 }
 
 function severityForCategory(category) {
   if (category === 'FIRE_POLICY' || category === 'SIMULATION_FIRE') return 'critical';
-  if (category === 'HVAC_POLICY') return 'info';
+  if (category === 'HVAC_POLICY' || category === 'AIR_POLICY' || category === 'LIGHTING_POLICY') return 'info';
+  if (category === 'ENERGY_POLICY' || category === 'REPLAY') return 'warning';
   if (category === 'SIMULATION') return 'warning';
   if (category === 'POLICY_CONTROL') return 'warning';
   return 'info';
@@ -255,6 +324,231 @@ function numberOrNull(value) {
 }
 
 // ---------------------------------------------------------------------------
+// Telemetry recorder (in-memory ring + append-only JSONL persistence)
+// ---------------------------------------------------------------------------
+let recording = [];
+let lastRecordedAt = 0;
+let recordingWriteWarned = false;
+let recordingInitialized = false;
+
+function loadRecording() {
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    if (fs.existsSync(RECORDING_FILE)) {
+      const lines = fs.readFileSync(RECORDING_FILE, 'utf8').split('\n').filter(Boolean);
+      const parsed = [];
+      for (const line of lines.slice(-RECORDING_LIMIT)) {
+        try {
+          const sample = JSON.parse(line);
+          if (sample && sample.timestamp && sample.sensors) parsed.push(sample);
+        } catch (err) {
+          // A crash can leave one partial line at the end; ignore it.
+        }
+      }
+      recording = parsed;
+      console.log('[RECORDER] Loaded ' + recording.length + ' samples from ' + RECORDING_FILE);
+    } else {
+      console.log('[RECORDER] No previous recording at ' + RECORDING_FILE);
+    }
+    recordingInitialized = true;
+  } catch (err) {
+    recordingInitialized = true;
+    console.warn('[RECORDER] Persistence unavailable (' + err.message + '); recording in memory only.');
+  }
+}
+
+function createRecordingSample() {
+  const sensors = {};
+  for (const [key, value] of Object.entries(systemState.sensors)) {
+    sensors[key] = { ...value };
+  }
+
+  const actuators = {};
+  for (const [key, value] of Object.entries(systemState.actuators)) {
+    actuators[key] = {
+      status: value.status,
+      mode: value.mode,
+      trigger: value.trigger,
+      policyId: value.policyId,
+    };
+  }
+
+  const policies = {};
+  for (const [key, value] of Object.entries(systemState.policies)) {
+    policies[key] = {
+      enabled: value.enabled,
+      status: value.status,
+      lastTransitionAt: value.lastTransitionAt,
+    };
+  }
+
+  return {
+    id: crypto.randomUUID(),
+    timestamp: isoNow(),
+    sensors,
+    actuators,
+    policies,
+    simulation: {
+      scenario: systemState.simulation.scenario,
+      label: systemState.simulation.label,
+      active: systemState.simulation.active,
+    },
+  };
+}
+
+function recordSample(force) {
+  if (!recordingInitialized) return null;
+  const now = Date.now();
+  if (!force && now - lastRecordedAt < RECORDING_INTERVAL_MS) return null;
+
+  const sample = createRecordingSample();
+  recording.push(sample);
+  if (recording.length > RECORDING_LIMIT) recording.splice(0, recording.length - RECORDING_LIMIT);
+  lastRecordedAt = now;
+
+  fs.appendFile(RECORDING_FILE, JSON.stringify(sample) + '\n', (err) => {
+    if (err && !recordingWriteWarned) {
+      recordingWriteWarned = true;
+      console.warn('[RECORDER] Could not append sample: ' + err.message);
+    }
+  });
+
+  broadcast({ type: 'RECORDING_SAMPLE', sample, count: recording.length, timestamp: sample.timestamp });
+  return sample;
+}
+
+function recordingResponse(limit) {
+  const size = Math.min(Math.max(Number.parseInt(limit, 10) || 240, 1), RECORDING_LIMIT);
+  const samples = recording.slice(-size).reverse();
+  return {
+    ok: true,
+    samples,
+    count: recording.length,
+    limit: size,
+    intervalMs: RECORDING_INTERVAL_MS,
+    persisted: true,
+    file: RECORDING_FILE,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Policy sandbox (read-only dry-run used by the Data panel)
+// ---------------------------------------------------------------------------
+function readSandboxValue(source, key, fallback) {
+  if (!source || typeof source !== 'object') return fallback;
+  const value = source[key];
+  return value === undefined ? fallback : value;
+}
+
+function simulatePolicySnapshot(input) {
+  const current = systemState.sensors;
+  const climate = input.climate || {};
+  const air = input.air || {};
+  const vision = input.vision || {};
+  const occupancy = input.occupancy || {};
+  const energy = input.energy || {};
+
+  const readings = {
+    climate: {
+      temperature: numberOrNull(readSandboxValue(climate, 'temperature', current.climate.temperature)),
+      moisture: numberOrNull(readSandboxValue(climate, 'moisture', current.climate.moisture)),
+    },
+    air: {
+      smoke_level: numberOrNull(readSandboxValue(air, 'smoke_level', current.air.smoke_level)),
+      co2_ppm: numberOrNull(readSandboxValue(air, 'co2_ppm', current.air.co2_ppm)),
+      pressure: numberOrNull(readSandboxValue(air, 'pressure', current.air.pressure)),
+    },
+    vision: {
+      fire_found: Boolean(readSandboxValue(vision, 'fire_found', current.vision.fire_found)),
+      confidence: numberOrNull(readSandboxValue(vision, 'confidence', current.vision.confidence)),
+    },
+    occupancy: {
+      occupied: Boolean(readSandboxValue(occupancy, 'occupied', current.occupancy.occupied)),
+      people: numberOrNull(readSandboxValue(occupancy, 'people', current.occupancy.people)),
+      lux: numberOrNull(readSandboxValue(occupancy, 'lux', current.occupancy.lux)),
+    },
+    energy: {
+      power_kw: numberOrNull(readSandboxValue(energy, 'power_kw', current.energy.power_kw)),
+      voltage: numberOrNull(readSandboxValue(energy, 'voltage', current.energy.voltage)),
+      current_a: numberOrNull(readSandboxValue(energy, 'current_a', current.energy.current_a)),
+      energy_today_kwh: numberOrNull(readSandboxValue(energy, 'energy_today_kwh', current.energy.energy_today_kwh)),
+    },
+  };
+
+  function decide(policyId, active, reason, target) {
+    const policy = systemState.policies[policyId];
+    return {
+      id: policy.id,
+      name: policy.name,
+      enabled: policy.enabled,
+      active: policy.enabled && active,
+      wouldTrigger: policy.enabled && active,
+      reason: policy.enabled ? reason : 'Policy is disarmed.',
+      actuator: policy.actuator,
+      targetStatus: policy.enabled && active ? 'ON' : 'OFF',
+      targetMode: target || null,
+      onRule: policy.onRule,
+    };
+  }
+
+  const fire = readings.vision.fire_found;
+  const smoke = readings.air.smoke_level;
+  const co2 = readings.air.co2_ppm;
+  const temp = readings.climate.temperature;
+  const humidity = readings.climate.moisture;
+  const lux = readings.occupancy.lux;
+  const occupied = readings.occupancy.occupied;
+  const power = readings.energy.power_kw;
+
+  const decisions = [
+    decide(
+      'fire_safety',
+      fire || (smoke !== null && smoke > 100),
+      fire ? 'Vision reports a fire.' : (smoke !== null && smoke > 100 ? 'Smoke is above 100 ppm.' : 'No fire and smoke below trip point.'),
+      'ALARM'
+    ),
+    decide(
+      'climate_comfort',
+      temp !== null && humidity !== null && temp > 28 && humidity > 60,
+      'Temperature ' + temp + ' C and humidity ' + humidity + '%.',
+      'COOLING_AND_DEHUMIDIFYING'
+    ),
+    decide(
+      'air_quality',
+      (smoke !== null && smoke > 40) || (co2 !== null && co2 > 900),
+      'Smoke ' + smoke + ' ppm / CO2 ' + co2 + ' ppm.',
+      'FRESH_AIR'
+    ),
+    decide(
+      'occupancy_lighting',
+      occupied === true && lux !== null && lux < 80,
+      'Occupied=' + occupied + ', ambient light=' + lux + ' lux.',
+      'OCCUPANCY'
+    ),
+    decide(
+      'peak_demand',
+      power !== null && power > 4.0,
+      'Whole-home load is ' + power + ' kW.',
+      'PEAK_ADVISORY'
+    ),
+  ];
+
+  const actuators = {};
+  for (const decision of decisions) {
+    actuators[decision.actuator] = decision.targetStatus;
+  }
+
+  return {
+    ok: true,
+    evaluatedAt: isoNow(),
+    readings,
+    decisions,
+    actuators,
+    triggered: decisions.filter((decision) => decision.wouldTrigger).map((decision) => decision.id),
+  };
+}
+
+// ---------------------------------------------------------------------------
 // MQTT connection and actuator dispatch
 // ---------------------------------------------------------------------------
 console.log('[MQTT] Connecting to ' + MQTT_URL + '...');
@@ -281,8 +575,9 @@ mqttClient.on('connect', () => {
 
   // Re-assert actuator state on every reconnect. Retained topics make the last
   // known state visible to any observer that joins later.
-  publishActuator('alarm', systemState.actuators.alarm, true);
-  publishActuator('hvac', systemState.actuators.hvac, true);
+  for (const [name, actuator] of Object.entries(systemState.actuators)) {
+    publishActuator(name, actuator, true);
+  }
 
   if (!mqttHasConnected) {
     mqttHasConnected = true;
@@ -369,6 +664,8 @@ function publishSimulationControl(action, simulation) {
 // ---------------------------------------------------------------------------
 function setActuator(name, desired, details) {
   const actuator = systemState.actuators[name];
+  if (!actuator) return false;
+
   const changed = actuator.status !== desired.status || actuator.mode !== desired.mode;
   if (!changed) return false;
 
@@ -381,32 +678,41 @@ function setActuator(name, desired, details) {
   systemState.actuators[name] = updated;
   publishActuator(name, updated, true);
 
+  const meta = ACTUATOR_META[name] || { label: name, category: 'SYSTEM', onSeverity: 'info', offSeverity: 'info' };
   const action = desired.status === 'ON' ? 'ACTIVATED' : 'DEACTIVATED';
-  const severity = name === 'alarm' && desired.status === 'ON'
-    ? 'critical'
-    : name === 'alarm'
-      ? 'success'
-      : 'info';
+  const severity = desired.status === 'ON' ? meta.onSeverity : meta.offSeverity;
+
   logSystemEvent(
-    name === 'alarm' ? 'FIRE_POLICY' : 'HVAC_POLICY',
-    actuatorLabel(name) + ' ' + action + ' - ' + details.reason,
+    meta.category,
+    meta.label + ' ' + action + ' - ' + details.reason,
     { details, severity }
   );
 
   broadcast({ type: 'ACTUATOR_UPDATE', actuator: name, state: buildState(), timestamp: isoNow() });
+  recordSample(true);
   return true;
 }
 
 function actuatorLabel(name) {
-  return name === 'alarm' ? 'Emergency fire alarm' : 'Smart HVAC unit';
+  return (ACTUATOR_META[name] && ACTUATOR_META[name].label) || name;
 }
 
 function evaluatePolicies() {
-  const { climate, air, vision } = systemState.sensors;
+  const { climate, air, vision, occupancy, energy } = systemState.sensors;
   const firePolicy = systemState.policies.fire_safety;
   const climatePolicy = systemState.policies.climate_comfort;
+  const airPolicy = systemState.policies.air_quality;
+  const lightingPolicy = systemState.policies.occupancy_lighting;
+  const peakPolicy = systemState.policies.peak_demand;
+
   const smoke = typeof air.smoke_level === 'number' ? air.smoke_level : null;
+  const co2 = typeof air.co2_ppm === 'number' ? air.co2_ppm : null;
   const hasFire = vision.fire_found === true;
+  const temperature = typeof climate.temperature === 'number' ? climate.temperature : null;
+  const moisture = typeof climate.moisture === 'number' ? climate.moisture : null;
+  const occupied = occupancy.occupied === true;
+  const lux = typeof occupancy.lux === 'number' ? occupancy.lux : null;
+  const power = typeof energy.power_kw === 'number' ? energy.power_kw : null;
 
   // --- Fire safety ---------------------------------------------------------
   const alarmIsOn = systemState.actuators.alarm.status === 'ON';
@@ -436,13 +742,10 @@ function evaluatePolicies() {
     reason: fireReason,
     thresholdState: { fire: hasFire, smoke },
   });
-
   firePolicy.lastEvaluatedAt = isoNow();
   firePolicy.evaluationCount += 1;
 
   // --- Climate comfort -----------------------------------------------------
-  const temperature = typeof climate.temperature === 'number' ? climate.temperature : null;
-  const moisture = typeof climate.moisture === 'number' ? climate.moisture : null;
   const hvacIsOn = systemState.actuators.hvac.status === 'ON';
   let hvacWanted = false;
 
@@ -474,9 +777,103 @@ function evaluatePolicies() {
     reason: hvacReason,
     thresholdState: { temperature, moisture },
   });
-
   climatePolicy.lastEvaluatedAt = isoNow();
   climatePolicy.evaluationCount += 1;
+
+  // --- Fresh-air ventilation ----------------------------------------------
+  const ventilationIsOn = systemState.actuators.ventilation.status === 'ON';
+  let ventilationWanted = false;
+
+  if (airPolicy.enabled) {
+    if (ventilationIsOn) {
+      ventilationWanted = (smoke !== null && smoke > airPolicy.thresholds.smokeClear)
+        || (co2 !== null && co2 > airPolicy.thresholds.co2Clear);
+    } else {
+      ventilationWanted = (smoke !== null && smoke > airPolicy.thresholds.smokeOn)
+        || (co2 !== null && co2 > airPolicy.thresholds.co2On);
+    }
+  }
+
+  let airReason = 'Policy disarmed';
+  if (ventilationWanted) {
+    airReason = smoke !== null && smoke > airPolicy.thresholds.smokeOn
+      ? 'Smoke ' + smoke + ' ppm above ventilation threshold'
+      : 'CO2 ' + co2 + ' ppm above ventilation threshold';
+  } else if (airPolicy.enabled) {
+    airReason = 'Air quality below ventilation threshold';
+  }
+
+  setActuator('ventilation', {
+    status: ventilationWanted ? 'ON' : 'OFF',
+    mode: ventilationWanted ? 'FRESH_AIR' : 'CLOSED',
+    reason: airReason,
+  }, {
+    policyId: airPolicy.id,
+    reason: airReason,
+    thresholdState: { smoke, co2 },
+  });
+  airPolicy.lastEvaluatedAt = isoNow();
+  airPolicy.evaluationCount += 1;
+
+  // --- Occupancy lighting --------------------------------------------------
+  const lightingIsOn = systemState.actuators.lighting.status === 'ON';
+  let lightingWanted = false;
+
+  if (lightingPolicy.enabled) {
+    if (lightingIsOn) {
+      lightingWanted = occupied && (lux === null || lux < lightingPolicy.thresholds.luxClear);
+    } else {
+      lightingWanted = occupied && lux !== null && lux < lightingPolicy.thresholds.luxOn;
+    }
+  }
+
+  let lightingReason = 'Policy disarmed';
+  if (lightingWanted) {
+    lightingReason = 'Occupied room at ' + lux + ' lux';
+  } else if (lightingPolicy.enabled) {
+    lightingReason = occupied ? 'Ambient light adequate' : 'Room unoccupied';
+  }
+
+  setActuator('lighting', {
+    status: lightingWanted ? 'ON' : 'OFF',
+    mode: lightingWanted ? 'OCCUPANCY' : 'AMBIENT',
+    reason: lightingReason,
+  }, {
+    policyId: lightingPolicy.id,
+    reason: lightingReason,
+    thresholdState: { occupied, lux },
+  });
+  lightingPolicy.lastEvaluatedAt = isoNow();
+  lightingPolicy.evaluationCount += 1;
+
+  // --- Peak-demand advisory ------------------------------------------------
+  const peakIsOn = systemState.actuators.energy_alert.status === 'ON';
+  let peakWanted = false;
+
+  if (peakPolicy.enabled) {
+    peakWanted = peakIsOn
+      ? (power !== null && power > peakPolicy.thresholds.powerClear)
+      : (power !== null && power > peakPolicy.thresholds.powerOn);
+  }
+
+  let peakReason = 'Policy disarmed';
+  if (peakWanted) {
+    peakReason = 'Whole-home load ' + power + ' kW above peak threshold';
+  } else if (peakPolicy.enabled) {
+    peakReason = 'Demand within advisory threshold';
+  }
+
+  setActuator('energy_alert', {
+    status: peakWanted ? 'ON' : 'OFF',
+    mode: peakWanted ? 'PEAK_ADVISORY' : 'NORMAL',
+    reason: peakReason,
+  }, {
+    policyId: peakPolicy.id,
+    reason: peakReason,
+    thresholdState: { power },
+  });
+  peakPolicy.lastEvaluatedAt = isoNow();
+  peakPolicy.evaluationCount += 1;
 }
 
 function setPolicyEnabled(policyId, enabled, actor) {
@@ -496,6 +893,7 @@ function setPolicyEnabled(policyId, enabled, actor) {
     });
     evaluatePolicies();
     broadcast({ type: 'POLICY_UPDATE', state: buildState(), timestamp: isoNow() });
+    recordSample(true);
   }
 
   return { ok: true, policy: systemState.policies[policyId], state: buildState() };
@@ -562,6 +960,7 @@ function startSimulation(scenarioId, durationSeconds, actor) {
   });
 
   broadcast({ type: 'SIMULATION_UPDATE', state: buildState(), timestamp: isoNow() });
+  recordSample(true);
   return { ok: true, simulation, message: scenario.label + ' simulation started.' };
 }
 
@@ -598,6 +997,7 @@ function stopSimulation(reason, actor) {
   }
 
   broadcast({ type: 'SIMULATION_UPDATE', state: buildState(), timestamp: isoNow() });
+  if (wasActive) recordSample(true);
   return { ok: true, simulation: systemState.simulation, message: 'Simulation stopped.' };
 }
 
@@ -659,12 +1059,49 @@ mqttClient.on('message', (topic, rawMessage) => {
         console.warn('[MQTT] Invalid air payload ignored:', payload);
         return;
       }
-      systemState.sensors.air = { smoke_level: smokeLevel, pressure, lastUpdated, scenario, sensorId };
+      systemState.sensors.air = {
+        smoke_level: smokeLevel,
+        co2_ppm: numberOrNull(payload.co2_ppm),
+        pressure,
+        lastUpdated,
+        scenario,
+        sensorId,
+      };
     } else if (subtopic === 'vision/yolo') {
       systemState.sensors.vision = {
         fire_found: payload.fire_found === true,
         confidence: numberOrNull(payload.confidence) || 0,
         smoke_visible: payload.smoke_visible === true,
+        lastUpdated,
+        scenario,
+        sensorId,
+      };
+    } else if (subtopic === 'occupancy') {
+      const lux = numberOrNull(payload.lux);
+      if (lux === null) {
+        console.warn('[MQTT] Invalid occupancy payload ignored:', payload);
+        return;
+      }
+      systemState.sensors.occupancy = {
+        occupied: payload.occupied === true,
+        people: Number.parseInt(payload.people, 10) || 0,
+        lux,
+        lastUpdated,
+        scenario,
+        sensorId,
+      };
+    } else if (subtopic === 'energy') {
+      const powerKw = numberOrNull(payload.power_kw);
+      const voltage = numberOrNull(payload.voltage);
+      if (powerKw === null || voltage === null) {
+        console.warn('[MQTT] Invalid energy payload ignored:', payload);
+        return;
+      }
+      systemState.sensors.energy = {
+        power_kw: powerKw,
+        voltage,
+        current_a: numberOrNull(payload.current_a),
+        energy_today_kwh: numberOrNull(payload.energy_today_kwh),
         lastUpdated,
         scenario,
         sensorId,
@@ -675,6 +1112,7 @@ mqttClient.on('message', (topic, rawMessage) => {
 
     evaluatePolicies();
     broadcast({ type: 'TELEMETRY_UPDATE', sensor: subtopic, payload, state: buildState(), timestamp: lastUpdated });
+    recordSample(false);
   } else if (topic.startsWith('home/actuators/')) {
     const actuatorName = topic.slice('home/actuators/'.length);
     if (!systemState.actuators[actuatorName]) return;
@@ -686,6 +1124,7 @@ mqttClient.on('message', (topic, rawMessage) => {
     };
 
     broadcast({ type: 'ACTUATOR_UPDATE', actuator: actuatorName, payload, state: buildState(), timestamp: isoNow() });
+    recordSample(false);
   }
 });
 
@@ -768,6 +1207,26 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true, policies: buildState().policies });
     }
 
+    if (req.method === 'GET' && path === '/api/recording') {
+      return sendJson(res, 200, recordingResponse(requestedUrl.searchParams.get('limit')));
+    }
+
+    if (req.method === 'POST' && path === '/api/recording/clear') {
+      recording = [];
+      lastRecordedAt = 0;
+      fs.writeFile(RECORDING_FILE, '', (err) => {
+        if (err) console.warn('[RECORDER] Could not truncate recording:', err.message);
+      });
+      logSystemEvent('RECORDER', 'Recorded telemetry cleared by API operator', { severity: 'warning' });
+      broadcast({ type: 'RECORDING_CLEARED', count: 0, timestamp: isoNow() });
+      return sendJson(res, 200, { ok: true, count: 0 });
+    }
+
+    if (req.method === 'POST' && path === '/api/policy-simulate') {
+      const body = await readJsonBody(req);
+      return sendJson(res, 200, simulatePolicySnapshot(body.readings || body));
+    }
+
     if (req.method === 'POST' && path === '/api/simulations') {
       const body = await readJsonBody(req);
       const result = startSimulation(
@@ -805,6 +1264,9 @@ const server = http.createServer(async (req, res) => {
           'GET /api/state',
           'GET /api/scenarios',
           'GET /api/policies',
+          'GET /api/recording',
+          'POST /api/recording/clear',
+          'POST /api/policy-simulate',
           'POST /api/simulations',
           'POST /api/simulations/stop',
           'POST|PATCH /api/policies/:id',
@@ -946,8 +1408,9 @@ if (typeof heartbeat.unref === 'function') heartbeat.unref();
 // ---------------------------------------------------------------------------
 // Startup / shutdown
 // ---------------------------------------------------------------------------
+loadRecording();
 logSystemEvent('SYSTEM', 'Digital twin engine booting; waiting for virtual sensors...', {
-  details: { version: APP_VERSION },
+  details: { version: APP_VERSION, recordingCount: recording.length },
   severity: 'info',
 });
 

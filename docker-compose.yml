@@ -80,8 +80,50 @@ services:
     networks:
       - digital-twin-net
 
+# =====================================================================
+  # 5. Virtual occupancy and ambient-light sensor
   # =====================================================================
-  # 5. Policy engine, simulation orchestrator and WebSocket/HTTP gateway
+  sensor-occupancy:
+    build:
+      context: ./sensors
+      dockerfile: Dockerfile
+    container_name: sensor-occupancy
+    restart: unless-stopped
+    command: ["python", "occupancy.py"]
+    environment:
+      - MQTT_BROKER=mqtt-broker
+      - MQTT_PORT=1883
+      - MQTT_TOPIC=home/sensors/occupancy
+      - SIMULATION_TOPIC=home/simulation/control
+      - PUBLISH_INTERVAL=3.0
+    depends_on:
+      - mqtt-broker
+    networks:
+      - digital-twin-net
+
+  # =====================================================================
+  # 6. Virtual whole-home energy meter
+  # =====================================================================
+  sensor-energy:
+    build:
+      context: ./sensors
+      dockerfile: Dockerfile
+    container_name: sensor-energy
+    restart: unless-stopped
+    command: ["python", "energy.py"]
+    environment:
+      - MQTT_BROKER=mqtt-broker
+      - MQTT_PORT=1883
+      - MQTT_TOPIC=home/sensors/energy
+      - SIMULATION_TOPIC=home/simulation/control
+      - PUBLISH_INTERVAL=3.0
+    depends_on:
+      - mqtt-broker
+    networks:
+      - digital-twin-net
+
+  # =====================================================================
+  # 7. Policy engine, simulation orchestrator and WebSocket/HTTP gateway
   # =====================================================================
   backend-engine:
     build:
@@ -98,13 +140,24 @@ services:
       - SIMULATION_TOPIC=home/simulation/control
       - SENSOR_STALE_MS=12000
       - MAX_SIMULATION_SECONDS=300
+      - DATA_DIR=/app/data
+      - RECORDING_INTERVAL_MS=2000
+      - RECORDING_LIMIT=720
+    volumes:
+      - backend-data:/app/data
     depends_on:
       - mqtt-broker
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
     networks:
       - digital-twin-net
 
   # =====================================================================
-  # 6. 3D digital twin frontend (Nginx + Three.js)
+  # 8. 3D digital twin frontend (Nginx + Three.js)
   # =====================================================================
   frontend:
     build:
@@ -125,3 +178,4 @@ networks:
 
 volumes:
   mosquitto-data:
+  backend-data:

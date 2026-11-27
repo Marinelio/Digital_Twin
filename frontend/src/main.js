@@ -61,7 +61,13 @@ let beaconMaterial;
 let alarmLight;
 let fireLight;
 let hvacLight;
+let ventLight;
 let interiorLight;
+let windowMaterial;
+let porchLightMaterial;
+let ventFanGroup;
+let ventBladeMaterial;
+let meterLedMaterial;
 let fireParticles;
 let smokeParticles;
 let fireGlowSprite;
@@ -205,6 +211,10 @@ function setupLighting() {
   hvacLight = new THREE.PointLight(0x00e5ff, 0, 11, 2);
   hvacLight.position.set(4.0, 1.8, 0.2);
   scene.add(hvacLight);
+
+  ventLight = new THREE.PointLight(0x5eead4, 0, 7, 2);
+  ventLight.position.set(-1.7, 6.1, -0.7);
+  scene.add(ventLight);
 }
 
 function setupEnvironment() {
@@ -437,15 +447,16 @@ function buildHouseModel() {
   doorHandle.position.set(0.42, 1.55, wallDepth / 2 + 0.16);
   houseGroup.add(doorHandle);
 
+  porchLightMaterial = new THREE.MeshBasicMaterial({ color: 0xffd18a });
   const porchLight = new THREE.Mesh(
     new THREE.BoxGeometry(0.22, 0.12, 0.1),
-    new THREE.MeshBasicMaterial({ color: 0xffd18a })
+    porchLightMaterial
   );
   porchLight.position.set(0.95, 2.72, wallDepth / 2 + 0.09);
   houseGroup.add(porchLight);
 
   // Windows
-  const windowMaterial = new THREE.MeshStandardMaterial({
+  windowMaterial = new THREE.MeshStandardMaterial({
     color: 0x2e9cd1,
     emissive: 0x0b5e86,
     emissiveIntensity: 0.55,
@@ -482,6 +493,8 @@ function buildHouseModel() {
   houseGroup.add(frameRight);
 
   buildHvacUnit(wallWidth, wallDepth);
+  buildVentUnit(wallHeight, roofHeight, wallDepth);
+  buildEnergyMeter(wallWidth, wallDepth);
 
   const hvacLabel = makeLabelSprite('HVAC-01', '#00e5ff');
   hvacLabel.position.set(3.95, 2.2, 0.1);
@@ -508,6 +521,76 @@ function buildHouseModel() {
   houseGroup.add(camLens);
 
   scene.add(houseGroup);
+}
+
+function buildVentUnit(wallHeight, roofHeight, wallDepth) {
+  const ventGroup = new THREE.Group();
+  // Sit the turbine on the left roof slope so it reads clearly from the default camera.
+  ventGroup.position.set(-1.65, wallHeight + 0.4 + roofHeight * 0.63, -wallDepth * 0.12);
+
+  const base = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.36, 0.42, 0.12, 18),
+    new THREE.MeshStandardMaterial({ color: 0x1b293a, roughness: 0.55, metalness: 0.48 })
+  );
+  base.position.y = 0.02;
+  ventGroup.add(base);
+
+  const mast = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.07, 0.08, 0.32, 12),
+    new THREE.MeshStandardMaterial({ color: 0x42536a, metalness: 0.6, roughness: 0.35 })
+  );
+  mast.position.y = 0.22;
+  ventGroup.add(mast);
+
+  ventBladeMaterial = new THREE.MeshStandardMaterial({
+    color: 0x769a9c,
+    emissive: 0x000000,
+    emissiveIntensity: 0,
+    roughness: 0.4,
+    metalness: 0.35,
+  });
+
+  ventFanGroup = new THREE.Group();
+  ventFanGroup.position.y = 0.43;
+  for (let i = 0; i < 5; i += 1) {
+    const blade = new THREE.Mesh(new THREE.BoxGeometry(0.43, 0.035, 0.14), ventBladeMaterial);
+    blade.position.x = 0.2;
+    blade.rotation.y = (i * Math.PI * 2) / 5 + 0.22;
+    ventFanGroup.add(blade);
+  }
+  const hub = new THREE.Mesh(
+    new THREE.SphereGeometry(0.11, 14, 10),
+    new THREE.MeshStandardMaterial({ color: 0x1b293a, metalness: 0.55, roughness: 0.35 })
+  );
+  ventFanGroup.add(hub);
+  ventGroup.add(ventFanGroup);
+
+  houseGroup.add(ventGroup);
+}
+
+function buildEnergyMeter(wallWidth, wallDepth) {
+  const meterGroup = new THREE.Group();
+  meterGroup.position.set(-wallWidth / 2 + 0.55, 1.35, wallDepth / 2 + 0.08);
+
+  const caseMesh = new THREE.Mesh(
+    new THREE.BoxGeometry(0.34, 0.52, 0.13),
+    new THREE.MeshStandardMaterial({ color: 0x1b293a, roughness: 0.55, metalness: 0.35 })
+  );
+  meterGroup.add(caseMesh);
+
+  const screen = new THREE.Mesh(
+    new THREE.BoxGeometry(0.24, 0.16, 0.02),
+    new THREE.MeshBasicMaterial({ color: 0x0a111a })
+  );
+  screen.position.set(0, 0.08, 0.075);
+  meterGroup.add(screen);
+
+  meterLedMaterial = new THREE.MeshBasicMaterial({ color: 0x34d399 });
+  const led = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.055, 0.02), meterLedMaterial);
+  led.position.set(0.1, -0.15, 0.08);
+  meterGroup.add(led);
+
+  houseGroup.add(meterGroup);
 }
 
 function buildHvacUnit(wallWidth) {
@@ -720,6 +803,9 @@ function animate() {
 
   const isAlarmOn = twinState.actuators.alarm && twinState.actuators.alarm.status === 'ON';
   const isHvacOn = twinState.actuators.hvac && twinState.actuators.hvac.status === 'ON';
+  const isVentOn = twinState.actuators.ventilation && twinState.actuators.ventilation.status === 'ON';
+  const isLightingOn = twinState.actuators.lighting && twinState.actuators.lighting.status === 'ON';
+  const isEnergyAlert = twinState.actuators.energy_alert && twinState.actuators.energy_alert.status === 'ON';
 
   if (isAlarmOn) {
     const pulse = (Math.sin(elapsed * 8) + 1) / 2;
@@ -763,7 +849,6 @@ function animate() {
     perimeterRingMaterial.opacity = 0.55;
     hvacLight.intensity = 1.9;
     hvacLedMaterial.color.setHex(0x00e5ff);
-    interiorLight.intensity = 1.0 + Math.sin(elapsed * 2) * 0.1;
   } else {
     hvacFanGroup.rotation.z -= 0.006;
     if (!isAlarmOn) {
@@ -774,7 +859,39 @@ function animate() {
     perimeterRingMaterial.opacity = 0.22;
     hvacLight.intensity = 0;
     hvacLedMaterial.color.setHex(0x1e293b);
-    interiorLight.intensity = 1.25;
+  }
+
+  // Ventilation turbine and teal exhaust glow.
+  if (ventFanGroup) {
+    ventFanGroup.rotation.y += isVentOn ? 0.22 : 0.004;
+  }
+  if (ventBladeMaterial) {
+    ventBladeMaterial.emissive.setHex(isVentOn ? 0x0f766e : 0x000000);
+    ventBladeMaterial.emissiveIntensity = isVentOn ? 0.9 : 0;
+    ventBladeMaterial.color.setHex(isVentOn ? 0x5eead4 : 0x769a9c);
+  }
+  if (ventLight) ventLight.intensity = isVentOn ? 1.0 : 0;
+
+  // Occupancy lighting warms the glazing and porch; HVAC keeps its cool cast.
+  if (windowMaterial) {
+    if (isLightingOn) {
+      windowMaterial.color.setHex(0xffd9a3);
+      windowMaterial.emissive.setHex(0xffb35c);
+      windowMaterial.emissiveIntensity = 1.05;
+    } else {
+      windowMaterial.color.setHex(0x2e9cd1);
+      windowMaterial.emissive.setHex(0x0b5e86);
+      windowMaterial.emissiveIntensity = 0.55;
+    }
+  }
+  if (porchLightMaterial) {
+    porchLightMaterial.color.setHex(isLightingOn ? 0xffc46b : 0x8a6d3d);
+  }
+  interiorLight.intensity = isLightingOn ? 1.9 + Math.sin(elapsed * 2) * 0.12 : 1.25;
+
+  // Small exterior energy meter LED stays green until a demand advisory fires.
+  if (meterLedMaterial) {
+    meterLedMaterial.color.setHex(isEnergyAlert ? 0xf59e0b : 0x34d399);
   }
 
   renderer.render(scene, camera);

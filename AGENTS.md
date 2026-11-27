@@ -1,214 +1,410 @@
 # AGENTS.md — Developer & AI Agent Operations Manual
 
-Welcome to the **Smart Home Digital Twin** codebase. This document defines the engineering standards, architectural contracts, operational workflows, and extension recipes for AI coding assistants and autonomous agents interacting with this repository.
+Welcome to the **NEXUS Smart Home Digital Twin** codebase. This document defines
+the architectural contracts, data flows, testing workflow and extension recipes
+for humans and autonomous coding agents.
 
 ---
 
-## 1. System Architecture Overview
+## 1. System contract
 
-The system implements a decoupled, event-driven cyber-physical digital twin architecture. Every sensor, edge vision detector, rule policy engine, and frontend visualization runs as an isolated microservice orchestrated via Docker Compose:
+The project is a deliberately **fake** cyber-physical digital twin. It has six
+Docker Compose services:
 
-```
-[Virtual Sensors & Vision Microservices]
-  ├── sensor-climate    ──(MQTT: home/sensors/climate)──┐
-  ├── sensor-air        ──(MQTT: home/sensors/air)──────┼──► [Eclipse Mosquitto]
-  └── dummy-ai-camera   ──(MQTT: home/sensors/vision)───┘         │ (Port 1883)
-                                                                  ▼
-[Backend & Policy Engine (Node.js)] ◄─────────────────────────────┘
-  ├── Evaluates Policy 1 (Fire Emergency) ──(MQTT: home/actuators/alarm)──┐
-  ├── Evaluates Policy 2 (HVAC / Moisture) ──(MQTT: home/actuators/hvac)──┤
-  └── WebSocket Gateway (Port 8080) ──────────────────────────────────────┘
-                                                                  │
-                                                                  ▼
-[Frontend 3D Visualizer (Three.js + Nginx)] ◄─────────────────────┘
-  └── Port 3000: WebGL 3D House + Real-time HUD Dashboard
-```
+| Service | Role |
+| :--- | :--- |
+| mqtt-broker | Eclipse Mosquitto 2.0; TCP :1883 and WebSockets :9001 |
+| sensor-climate | Python fake temperature/humidity sensor |
+| sensor-air | Python fake smoke/pressure sensor |
+| dummy-ai-camera | Python fake edge-YOLO metadata publisher |
+| backend-engine | Policy engine, scenario orchestrator, HTTP API, WebSocket gateway |
+| frontend | Nginx static host for the Three.js 3D twin and HUD |
+
+### Non-negotiable data-flow rules
+
+1. **Virtual sensors are the only publishers of sensor telemetry.**
+   The backend and browser must never write synthetic readings to
+   <code>home/sensors/#</code> in normal operation.
+2. **Simulations are commands, not readings.**
+   The backend publishes a retained command to
+   <code>home/simulation/control</code>. Each sensor interprets that command and
+   shapes its own data.
+3. **Policies are evaluated in the backend only.**
+   The browser renders state; it does not decide actuator state.
+4. **Actuators are retained MQTT state.**
+   <code>home/actuators/alarm</code> and <code>home/actuators/hvac</code> are
+   published by the backend and mirrored to the HUD.
+5. **The web app is offline-capable for assets.**
+   Three.js and OrbitControls are vendored in <code>frontend/src/vendor</code>.
+   Do not replace them with a CDN dependency without a clear reason.
+
+### Process flow
+
+~~~text
+UI / REST
+   │ START_SCENARIO
+   ▼
+backend-engine ──retained command──► home/simulation/control
+                                            │
+                     ┌──────────────────────┼──────────────────────┐
+                     ▼                      ▼                      ▼
+              sensor-climate          sensor-air            dummy-ai-camera
+                     │                      │                      │
+                     └──────── telemetry home/sensors/# ──────────┘
+                                            │
+                                            ▼
+                                    backend policies
+                                            │
+                             ┌──────────────┴──────────────┐
+                             ▼                             ▼
+                   home/actuators/alarm          home/actuators/hvac
+                             │                             │
+                             └──────────────┬──────────────┘
+                                            ▼
+                                  WebSocket state stream
+                                            │
+                                            ▼
+                                    Three.js 3D twin
+~~~
 
 ---
 
-## 2. Directory Layout & File Manifest
+## 2. Repository layout
 
-```
+~~~text
 DT/
-├── docker-compose.yml           # Orchestration for all 6 microservices
-├── config/
-│   └── mosquitto/
-│       └── mosquitto.conf       # Mosquitto 2.0 configuration (ports 1883 & 9001)
+├── docker-compose.yml           # Six services, bridge network, MQTT volume
+├── Makefile                     # up / down / logs / test
+├── config/mosquitto/mosquitto.conf
 ├── sensors/
-│   ├── Dockerfile               # Base Python 3.11-slim container for sensors
-│   ├── requirements.txt         # Python dependencies (paho-mqtt)
-│   ├── climate.py               # Microservice: Temperature & Moisture generator
-│   ├── air_quality.py           # Microservice: Smoke level & Pressure generator
-│   └── dummy_camera.py          # Microservice: YOLO fire detection placeholder
+│   ├── Dockerfile
+│   ├── requirements.txt
+│   ├── sim_common.py            # MQTT + ScenarioRuntime + signal helpers
+│   ├── climate.py
+│   ├── air_quality.py
+│   └── dummy_camera.py
 ├── backend/
-│   ├── Dockerfile               # Node.js 20-alpine container
-│   ├── package.json             # Backend dependencies (mqtt, ws)
-│   └── server.js                # Core policy engine & WebSocket streaming gateway
+│   ├── Dockerfile
+│   ├── package.json
+│   └── server.js
 ├── frontend/
-│   ├── Dockerfile               # Nginx Alpine container serving static assets
-│   ├── nginx.conf               # Nginx server configuration with gzip & no-cache
+│   ├── Dockerfile
+│   ├── nginx.conf
 │   └── src/
-│       ├── index.html           # HTML5 UI HUD, control panel & WebGL canvas
-│       ├── style.css            # Cyber-physical glassmorphism design system
-│       └── main.js              # Three.js 3D house scene, animations & WS client
-├── README.md                    # User-facing manual & system documentation
-└── AGENTS.md                    # This file (Agent architecture & operating guide)
-```
+│       ├── index.html
+│       ├── style.css
+│       ├── main.js
+│       └── vendor/{three.min.js,OrbitControls.js}
+├── tests/smoke_test.py
+├── docs/screenshots/
+├── README.md
+├── AGENTS.md
+└── LICENSE
+~~~
 
 ---
 
-## 3. Data Contracts & MQTT Topics
+## 3. MQTT contracts
 
-### Sensor Telemetry Topics (`home/sensors/#`)
+### 3.1 Sensor topics
 
-| Topic | Publisher | Interval | Schema / Example Payload | Description |
-| :--- | :--- | :--- | :--- | :--- |
-| `home/sensors/climate` | `sensor-climate` | ~3.0s | `{"temperature": 24.5, "moisture": 45.2}` | Indoor temperature (°C) and relative humidity (%) |
-| `home/sensors/air` | `sensor-air` | ~3.0s | `{"smoke_level": 12, "pressure": 1013.0}` | Particulate/smoke (ppm) and atmospheric pressure (hPa) |
-| `home/sensors/vision/yolo` | `dummy-ai-camera` | ~2.0s | `{"fire_found": false, "confidence": 0.0}` | Edge YOLO object detection metadata (fire classification) |
+All sensor messages carry metadata:
 
-### Actuator Dispatch Topics (`home/actuators/#`)
+~~~json
+{
+  "sensor_id": "sensor-climate",
+  "scenario": "nominal",
+  "scenario_remaining_s": 0,
+  "request_id": null,
+  "timestamp": "2026-11-27T21:50:37.000Z"
+}
+~~~
 
-| Topic | Publisher | Trigger Condition | Schema / Example Payload | Description |
-| :--- | :--- | :--- | :--- | :--- |
-| `home/actuators/alarm` | `backend-engine` | Policy 1 | `{"status": "ON", "trigger": "YOLO_FIRE", "timestamp": "..."}` | Safety alarm siren & emergency protocols |
-| `home/actuators/hvac` | `backend-engine` | Policy 2 | `{"status": "ON", "mode": "COOLING_AND_DEHUMIDIFYING"}` | Climate HVAC unit cooling and dehumidification |
+| Topic | Interval | Fields |
+| :--- | :--- | :--- |
+| home/sensors/climate | 3 s | temperature (°C), moisture (%) |
+| home/sensors/air | 3 s | smoke_level (ppm), pressure (hPa) |
+| home/sensors/vision/yolo | 2 s | fire_found, confidence, smoke_visible, model, stream_id, inference_ms, detections |
 
----
+Normal ranges: temperature 23–25 °C, humidity 43–49 %, smoke 4–20 ppm,
+pressure 1011–1015 hPa. Values are bounded and move via an exponential approach
+with small Gaussian process noise; do not replace this with pure random jumps.
 
-## 4. Automation Policy Specifications
+### 3.2 Scenario control
 
-### Policy 1: Fire Emergency Policy
-- **Rule Formulation**:
-  ```
-  IF (vision.fire_found == true) OR (air.smoke_level > 100)
-    THEN Actuator `alarm` -> "ON"
-  ELSE
-    THEN Actuator `alarm` -> "OFF"
-  ```
-- **Digital Twin Visual Effect**:
-  - The 3D House walls pulse bright glowing RED (`emissive = #ff1744`, intensity oscillates via sine wave).
-  - Roof strobe beacon activates and flashes.
-  - Rising flame/smoke particle animation emits from the chimney.
-  - UI Header displays emergency banner; Alarm card displays red flashing status.
+Topic: <code>home/simulation/control</code>, retained, QoS 1, published only by
+the backend (or deliberately by a human tester).
 
-### Policy 2: Climate & HVAC Management Policy
-- **Rule Formulation**:
-  ```
-  IF (climate.temperature > 28.0) AND (climate.moisture > 60.0)
-    THEN Actuator `hvac` -> "ON" (Mode: "COOLING_AND_DEHUMIDIFYING")
-  ELSE
-    THEN Actuator `hvac` -> "OFF" (Mode: "IDLE")
-  ```
-- **Digital Twin Visual Effect**:
-  - House outline wireframe edges transition to glowing electric cyan / light blue (`#00e5ff`).
-  - Exterior HVAC compressor fan blades spin at high velocity.
-  - Cyan ambient cooling light glows from the HVAC unit.
-  - UI HVAC card displays cyan cooling badge.
+Schema:
 
----
+~~~json
+{
+  "type": "SIMULATION_CONTROL",
+  "action": "START",
+  "scenario": "fire",
+  "duration_seconds": 45,
+  "started_at": "2026-11-27T21:51:13.993Z",
+  "expires_at": "2026-11-27T21:51:58.993Z",
+  "request_id": "uuid",
+  "source": "backend-engine",
+  "issued_at": "2026-11-27T21:51:13.993Z"
+}
+~~~
 
-## 5. Agent Recipes & Common Workflows
+STOP uses <code>action: "STOP"</code>, <code>scenario: "nominal"</code> and no
+expiry. Allowed scenarios: <code>nominal</code>, <code>fire</code>,
+<code>smoke</code>, <code>heatwave</code>. Duration is 5–300 seconds.
 
-### Recipe A: Replacing the Dummy Camera with a Real YOLO Model
-The `sensors/dummy_camera.py` script is architected around the `VisionDetectorBase` abstraction. To integrate real computer vision:
+Sensors subscribe in <code>ScenarioRuntime._on_connect</code> and expire
+scenarios locally (<code>current()</code>) as a safety net if the backend dies.
+Retained commands mean a late-starting sensor joins the active scenario.
 
-1. Update `sensors/requirements.txt`:
-   ```txt
-   paho-mqtt>=1.6.1,<3.0.0
-   ultralytics>=8.0.0
-   opencv-python-headless>=4.8.0
-   ```
-2. Place model weights file (e.g. `weights/fire_yolov8n.pt`) inside `sensors/weights/`.
-3. In `sensors/dummy_camera.py`, activate the `RealUltralyticsYOLOModel` class:
-   ```python
-   from ultralytics import YOLO
-   import cv2
+### 3.3 Actuators
 
-   class RealUltralyticsYOLOModel(VisionDetectorBase):
-       def __init__(self, model_path="weights/fire_yolov8n.pt", source=0):
-           self.model = YOLO(model_path)
-           self.cap = cv2.VideoCapture(source)
+| Topic | Required fields |
+| :--- | :--- |
+| home/actuators/alarm | status: ON/OFF, trigger, policyId, lastUpdated |
+| home/actuators/hvac | status: ON/OFF, mode, reason, policyId, lastUpdated |
 
-       def run_inference(self) -> dict:
-           ret, frame = self.cap.read()
-           if not ret:
-               return {"fire_found": False, "confidence": 0.0}
-           results = self.model(frame, verbose=False)
-           fire_detected = False
-           max_conf = 0.0
-           for r in results:
-               for box in r.boxes:
-                   cls_name = self.model.names[int(box.cls[0])].lower()
-                   conf = float(box.conf[0])
-                   if "fire" in cls_name and conf > 0.60:
-                       fire_detected = True
-                       max_conf = max(max_conf, conf)
-           return {"fire_found": fire_detected, "confidence": round(max_conf, 2)}
-   ```
-4. Update `main()` to instantiate `RealUltralyticsYOLOModel`.
-
-### Recipe B: Adding a New Virtual Sensor Microservice (e.g., Smart Meter / Power)
-1. Create `sensors/power_meter.py`:
-   - Follow the structure of `sensors/climate.py`.
-   - Publish `{ "power_kw": 2.4, "voltage": 230.1 }` to `home/sensors/power`.
-2. Add service to `docker-compose.yml`:
-   ```yaml
-   sensor-power:
-     build:
-       context: ./sensors
-       dockerfile: Dockerfile
-     container_name: sensor-power
-     command: ["python", "power_meter.py"]
-     environment:
-       - MQTT_BROKER=mqtt-broker
-       - MQTT_PORT=1883
-     depends_on:
-       - mqtt-broker
-     networks:
-       - digital-twin-net
-   ```
-3. Update `backend/server.js`:
-   - Add `power` to `systemState.sensors`.
-   - Add policy rule (e.g. if power > 5.0 kW, trigger load shedding actuator).
-4. Update `frontend/src/main.js` and `frontend/src/index.html`:
-   - Add telemetry card and 3D visual cue (e.g., exterior electrical panel).
-
-### Recipe C: Running and Debugging Locally Without Docker
-When developing or testing individual components without spinning up containers:
-
-1. **Start Mosquitto**:
-   ```bash
-   mosquitto -c config/mosquitto/mosquitto.conf
-   ```
-2. **Start Backend**:
-   ```bash
-   cd backend && npm install && MQTT_BROKER=localhost node server.js
-   ```
-3. **Start Virtual Sensors**:
-   ```bash
-   cd sensors && pip install -r requirements.txt
-   MQTT_BROKER=localhost python climate.py
-   MQTT_BROKER=localhost python air_quality.py
-   MQTT_BROKER=localhost python dummy_camera.py
-   ```
-4. **Inspect Live MQTT Telemetry**:
-   ```bash
-   mosquitto_sub -h localhost -p 1883 -t 'home/#' -v
-   ```
-5. **Publish Manual Test Messages**:
-   ```bash
-   # Trigger fire alarm via YOLO topic:
-   mosquitto_pub -h localhost -t 'home/sensors/vision/yolo' -m '{"fire_found": true, "confidence": 0.96}'
-   
-   # Trigger HVAC via climate topic:
-   mosquitto_pub -h localhost -t 'home/sensors/climate' -m '{"temperature": 30.5, "moisture": 65.0}'
-   ```
+Both retained and QoS 1.
 
 ---
 
-## 6. Code Style & Quality Standards
+## 4. Policy specifications
 
-- **Python**: Follow PEP 8 with explicit type hints and docstrings. Log using standard library `logging` with timestamps. Handle SIGINT and SIGTERM gracefully for zero-downtime container termination.
-- **Node.js**: Clean asynchronous patterns. Avoid unhandled promise rejections. Protect JSON parsers with `try/catch` to prevent malformed MQTT payloads from crashing the daemon.
-- **Three.js & WebGL**: Cache materials and geometries. Clean up objects on disposal. Never instantiate heavy geometries inside the animation loop.
+Policies live in <code>POLICY_DEFINITIONS</code> and runtime state in
+<code>systemState.policies</code> in <code>backend/server.js</code>. They are
+evaluated after every sensor message and after every arm/disarm action.
+
+### fire_safety
+
+~~~text
+ON:    vision.fire_found == true OR air.smoke_level > 100
+CLEAR: no fire AND air.smoke_level <= 85
+ACTUATOR: alarm
+~~~
+
+Hysteresis band 85–100 ppm prevents chatter. Trigger text is latched to the
+first cause. When disarmed, the alarm is forced OFF with trigger
+<code>POLICY_DISARMED</code>.
+
+### climate_comfort
+
+~~~text
+ON:    temperature > 28.0 °C AND moisture > 60.0 %
+CLEAR: temperature < 27.0 °C OR moisture < 57.0 %
+ACTUATOR: hvac (mode COOLING_AND_DEHUMIDIFYING when ON)
+~~~
+
+When disarmed, HVAC is forced to OFF/IDLE.
+
+Do not evaluate these in the browser. The HUD only renders the state and shows
+the thresholds for transparency.
+
+---
+
+## 5. HTTP and WebSocket API
+
+### HTTP
+
+| Method | Path | Purpose |
+| :--- | :--- | :--- |
+| GET | /health | Health and MQTT state |
+| GET | /api/state | Full public state |
+| GET | /api/scenarios | Scenario catalogue |
+| GET | /api/policies | Policies and live status |
+| POST | /api/simulations | Start scenario |
+| POST | /api/simulations/stop | Stop scenario |
+| PATCH/POST | /api/policies/:id | Set enabled boolean |
+
+Start body: <code>{"scenario":"fire","durationSeconds":30}</code>.
+Policy body: <code>{"enabled":false}</code>.
+
+### WebSocket
+
+Server messages: INIT_STATE, TELEMETRY_UPDATE, ACTUATOR_UPDATE, POLICY_UPDATE,
+SIMULATION_UPDATE, EVENT_LOG, COMMAND_RESULT, COMMAND_ERROR, SYSTEM_STATUS.
+
+Client commands:
+
+~~~json
+{"action":"START_SCENARIO","scenario":"heatwave","durationSeconds":30}
+{"action":"STOP_SIMULATION"}
+{"action":"SET_POLICY_ENABLED","policyId":"fire_safety","enabled":false}
+{"action":"REQUEST_STATE"}
+~~~
+
+Legacy manual trigger actions are supported in
+<code>handleWebSocketCommand</code>; new code should use the generic commands.
+
+---
+
+## 6. Frontend conventions
+
+- <code>main.js</code> is deliberately framework-free: DOM, WebSocket and
+  Three.js only.
+- The browser never invents sensor values. It initializes with placeholders and
+  replaces them with backend state.
+- The 3D initialization is inside try/catch and can fail without killing the
+  telemetry panel. Keep top-level code free of references to <code>THREE</code>.
+- Three.js animation loop mutates cached materials/lights; do not allocate new
+  geometries inside <code>animate()</code>.
+- Keep the "SIMULATED DATA" chip and fake disclaimers.
+- Local assets only: no Google Fonts or CDNs required for core function.
+- UI classes: policy switches, simulation HUD, event log categories and the
+  scene-effect overlay are part of the demo contract. Preserve IDs used by
+  <code>main.js</code>.
+
+---
+
+## 7. Testing and validation
+
+~~~bash
+docker compose up --build -d
+python3 tests/smoke_test.py
+~~~
+
+The smoke test uses only the HTTP API, but it exercises the real MQTT sensor
+pipeline. It covers:
+
+- health and MQTT connection;
+- invalid scenario/duration rejection;
+- heatwave → threshold → HVAC ON;
+- policy disarm → HVAC OFF; re-arm → HVAC ON;
+- fire → vision detection → alarm ON;
+- stop → sensor recovery → alarm OFF via hysteresis.
+
+Expected final line: <code>== Result: 19 passed, 0 failed ==</code>.
+Allow 40–60 seconds. Do not operate the UI at the same time; the test and the
+UI intentionally share one orchestrator, so concurrent scenario commands can
+make the test flaky by design.
+
+Manual smoke checks:
+
+~~~bash
+docker compose ps
+curl -s http://localhost:8080/health
+curl -s http://localhost:8080/api/state | python3 -m json.tool | head -60
+mosquitto_sub -h localhost -t 'home/#' -v
+~~~
+
+When iterating on the frontend without rebuilding, you can serve the source:
+
+~~~bash
+python3 -m http.server 3000 --directory frontend/src
+~~~
+
+It still connects to <code>ws://HOST:8080</code>; use
+<code>?ws=ws://HOST:8080</code> for non-default hosts.
+
+---
+
+## 8. Code style
+
+- **Python**: PEP 8, type hints, module docstrings, logging, graceful SIGINT and
+  SIGTERM. Use the shared helpers rather than duplicating MQTT retry logic.
+- **Node.js**: strict mode, async/await or callbacks with error handling, no
+  unhandled promise rejections, validate all external input and JSON.
+- **JavaScript UI**: no framework assumptions, defensive DOM access, safe
+  <code>textContent</code> for log data, reconnection with backoff.
+- **Three.js**: cache materials/geometries, dispose when adding removable
+  objects, keep the render loop allocation-free.
+- **Docker**: keep images small, use Compose service names for DNS, healthcheck
+  <code>/health</code>, and avoid adding host dependencies.
+
+---
+
+## 9. Extension recipes
+
+### A. Tune a scenario
+
+1. Edit the relevant <code>PROFILES</code> table in the sensor module.
+2. Adjust the scenario definition (<code>SCENARIOS</code>) and default duration
+   in <code>backend/server.js</code> if needed.
+3. Rebuild sensor and backend containers.
+4. Run the smoke test.
+
+Keep targets inside physically plausible ranges. A scenario should ramp over
+seconds, not jump one sample.
+
+### B. Add a new sensor container
+
+Use the existing sensors as templates:
+
+1. Create <code>sensors/power_meter.py</code>.
+2. Use <code>create_mqtt_client</code>, <code>ScenarioRuntime</code>,
+   <code>connect_with_retry</code> and <code>publish_json</code> from
+   <code>sim_common.py</code>.
+3. Add a profile table for <code>nominal</code> and relevant scenarios.
+4. Add a service to <code>docker-compose.yml</code> using the shared
+   <code>./sensors</code> build.
+5. Add the topic/payload handling in <code>backend/server.js</code>.
+6. Add a telemetry card in <code>frontend/src/index.html</code> and rendering in
+   <code>main.js</code>/<code>style.css</code>.
+7. Extend <code>tests/smoke_test.py</code> and README contracts.
+
+### C. Replace the fake camera with real YOLO
+
+The <code>RealUltralyticsYOLOModel</code> class in
+<code>sensors/dummy_camera.py</code> is the intended insertion point.
+
+1. Add <code>ultralytics</code> and <code>opencv-python-headless</code> to
+   <code>sensors/requirements.txt</code>.
+2. Add trained weights to <code>sensors/weights/</code>.
+3. Add a camera device mapping in Compose if using a local camera.
+4. Instantiate the real model in <code>main()</code> instead of
+   <code>DummyYOLOModel</code>.
+5. Keep the published schema (<code>fire_found</code>, <code>confidence</code>,
+   <code>smoke_visible</code>) and the scenario metadata contract.
+
+This changes the project from fake to partially real. Update the README and the
+UI "SIMULATED DATA" chip accordingly. Never claim real safety capability without
+independent validation.
+
+### D. Add another policy
+
+1. Add a definition to <code>POLICY_DEFINITIONS</code> with thresholds and
+   on/clear rules.
+2. Add its runtime record in the initialization loop.
+3. Evaluate it in <code>evaluatePolicies()</code> and call
+   <code>setActuator()</code>.
+4. Add an actuator topic/state and retained publish.
+5. Add UI card and switch controls.
+6. Document it and add test coverage.
+
+### E. Persist state or history
+
+The backend is intentionally in-memory. If adding persistence:
+
+- store policy enabled flags and audit events outside the container;
+- do not persist an active scenario without an expiry, or a restart could
+  resume a stale fire drill;
+- keep the retained scenario STOP-on-startup behavior.
+
+---
+
+## 10. Safety and security rules
+
+- This is a **simulation**. Do not use synthetic alarm state as evidence of a
+  real fire or safety condition.
+- Anonymous MQTT and plain HTTP/WS are for local development only. Add auth,
+  TLS, network isolation and rate limiting before any shared deployment.
+- Do not expose ports 1883/9001/8080 to untrusted networks.
+- Do not add features that silently turn fake data into safety decisions.
+- Any real-hardware or real-camera integration must be clearly labeled in the UI
+  and documentation.
+
+---
+
+## 11. Definition of done
+
+Before considering a change complete:
+
+- [ ] <code>docker compose up --build -d</code> succeeds.
+- [ ] <code>python3 tests/smoke_test.py</code> reaches 19/19.
+- [ ] <code>node --check backend/server.js frontend/src/main.js</code> passes.
+- [ ] <code>python3 -m py_compile sensors/*.py tests/smoke_test.py</code> passes.
+- [ ] No sensor telemetry is injected directly by the backend or browser.
+- [ ] Scenario expiry and policy hysteresis still work.
+- [ ] README/AGENTS data contracts are updated if topics or payloads changed.
+- [ ] The UI still clearly says the data is simulated.

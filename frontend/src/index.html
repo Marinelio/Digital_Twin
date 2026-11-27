@@ -3,334 +3,401 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="description" content="A simulated smart-home digital twin with fake Docker sensors, MQTT telemetry, an automation policy engine and a Three.js 3D house." />
-  <meta name="theme-color" content="#070b14" />
-  <title>NEXUS // Simulated Smart Home Digital Twin</title>
+  <meta name="description" content="A simulated smart-home digital twin with five Docker sensors, five automation policies, telemetry recording, replay and a policy sandbox." />
+  <meta name="theme-color" content="#0b0d10" />
+  <title>NEXUS / Residential Digital Twin</title>
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
-  <!-- 3D WebGL canvas -->
   <div id="canvas-container">
     <canvas id="webgl-canvas"></canvas>
     <div id="webgl-fallback" class="webgl-fallback hidden">
       <div class="fallback-card">
-        <span class="fallback-icon">3D</span>
-        <h2>WebGL unavailable</h2>
-        <p>The telemetry panel still works, but the 3D house could not be rendered on this device.</p>
+        <span class="fallback-code">NO WEBGL</span>
+        <h2>3D view unavailable</h2>
+        <p>The telemetry, recorder and policy lab still work. Use a hardware-accelerated browser for the twin.</p>
       </div>
     </div>
   </div>
 
-  <!-- Full-viewport reactive scene tint (alarm / HVAC) -->
   <div id="scene-effect-overlay" class="scene-effect-overlay" aria-hidden="true"></div>
 
-  <!-- UI overlay -->
-  <div id="ui-overlay">
-    <header id="header-bar" class="glass-panel">
-      <div class="header-left">
-        <div class="logo-mark">
-          <span class="logo-icon">&#9672;</span>
-          <div>
-            <div class="title-row">
-              <h1 class="system-title">NEXUS // DIGITAL TWIN</h1>
-              <span class="sim-chip">SIMULATED DATA</span>
-            </div>
-            <span class="system-subtitle">SYNTHETIC SMART HOME &middot; MQTT MICROSERVICES &middot; POLICY ENGINE</span>
+  <div id="app-shell">
+    <header id="header-bar">
+      <div class="brand">
+        <span class="brand-mark">N</span>
+        <div class="brand-copy">
+          <div class="brand-line">
+            <h1>Residential Digital Twin</h1>
+            <span class="fake-flag">SIMULATED</span>
           </div>
+          <p>SYNTHETIC SENSORS / MQTT / POLICY ENGINE</p>
         </div>
       </div>
 
       <div id="emergency-banner" class="emergency-banner hidden" role="alert">
-        <span class="banner-pulse">&#9888;</span>
-        <span id="emergency-banner-text">FIRE EMERGENCY DETECTED - ALARM ACTIVE</span>
+        <span class="alert-mark">!</span>
+        <span id="emergency-banner-text">FIRE EMERGENCY</span>
       </div>
 
-      <div class="header-right">
-        <div id="connection-badge" class="status-badge disconnected">
-          <span class="pulse-dot"></span>
-          <span id="connection-status-text">WS CONNECTING...</span>
+      <div class="topbar-meta">
+        <div class="meta-cell"><span>FLEET</span><strong>05 SENSORS</strong></div>
+        <div class="meta-cell"><span>RULES</span><strong>05 POLICIES</strong></div>
+        <div id="connection-badge" class="connection-badge disconnected">
+          <span class="status-dot"></span>
+          <span id="connection-status-text">CONNECTING</span>
         </div>
-        <div class="broker-info">
-          <span class="broker-label">BROKER</span>
-          <span class="broker-host">mqtt-broker:1883</span>
-        </div>
-        <div id="clock-display" class="clock-display">--:--:--</div>
+        <div id="clock-display" class="clock">--:--:--</div>
       </div>
     </header>
 
-    <main id="dashboard-grid">
-      <!-- LEFT: sensors -->
-      <aside id="sensors-panel" class="hud-panel glass-panel" aria-label="Live virtual sensors">
-        <div class="panel-header">
-          <div class="panel-title-wrap">
-            <span class="panel-tag">INGEST</span>
-            <h2 class="panel-title">VIRTUAL SENSORS</h2>
-          </div>
-          <span class="source-topic">home/sensors/#</span>
+    <main class="workspace">
+      <aside id="sensors-panel" class="rail sensors-rail" aria-label="Virtual sensors">
+        <div class="rail-head">
+          <span class="rail-title">Telemetry</span>
+          <span class="rail-note">home/sensors/#</span>
         </div>
 
-        <section id="card-climate" class="telemetry-card">
-          <div class="card-header">
-            <div class="card-icon">T</div>
-            <div class="card-meta">
-              <h3 class="card-title">Climate Sensor</h3>
-              <span class="card-topic">sensor-climate &middot; home/sensors/climate</span>
-              <span id="fresh-climate" class="card-freshness">WAITING FOR TELEMETRY</span>
+        <div class="sensor-list">
+          <article class="sensor" id="card-climate">
+            <div class="sensor-head">
+              <span class="sensor-index">01</span>
+              <div class="sensor-name"><h2>Climate</h2><span>sensor-climate</span></div>
+              <span id="badge-climate" class="state-tag">WAIT</span>
             </div>
-            <span id="badge-climate" class="mini-status normal">WAIT</span>
-          </div>
-
-          <div class="card-metrics-grid">
-            <div class="metric-box">
-              <span class="metric-label">Temperature</span>
-              <div class="metric-value-wrap">
-                <span id="val-temperature" class="metric-value">--</span>
-                <span class="metric-unit">&deg;C</span>
+            <div class="sensor-readings two">
+              <div class="reading">
+                <span class="reading-label">Temperature</span>
+                <div class="reading-line"><strong id="val-temperature">--</strong><small>&deg;C</small></div>
+                <div class="meter"><span id="bar-temperature" class="meter-fill temp"></span></div>
               </div>
-              <div class="meter-bar-track">
-                <div id="bar-temperature" class="meter-bar-fill temp-bar" style="width: 0%;"></div>
+              <div class="reading">
+                <span class="reading-label">Humidity</span>
+                <div class="reading-line"><strong id="val-moisture">--</strong><small>%</small></div>
+                <div class="meter"><span id="bar-moisture" class="meter-fill humidity"></span></div>
               </div>
-              <div class="metric-footer"><span>Trip &gt;28.0&deg;C</span><span class="threshold-mark">&gt;28</span></div>
             </div>
+            <div class="sensor-foot"><span id="fresh-climate">WAITING FOR TELEMETRY</span><span>&gt;28 C / &gt;60 %</span></div>
+          </article>
 
-            <div class="metric-box">
-              <span class="metric-label">Relative Humidity</span>
-              <div class="metric-value-wrap">
-                <span id="val-moisture" class="metric-value">--</span>
-                <span class="metric-unit">%</span>
+          <article class="sensor" id="card-air">
+            <div class="sensor-head">
+              <span class="sensor-index">02</span>
+              <div class="sensor-name"><h2>Air quality</h2><span>sensor-air</span></div>
+              <span id="badge-air" class="state-tag">WAIT</span>
+            </div>
+            <div class="sensor-readings three">
+              <div class="reading">
+                <span class="reading-label">Smoke</span>
+                <div class="reading-line"><strong id="val-smoke">--</strong><small>ppm</small></div>
+                <div class="meter"><span id="bar-smoke" class="meter-fill smoke"></span></div>
               </div>
-              <div class="meter-bar-track">
-                <div id="bar-moisture" class="meter-bar-fill moisture-bar" style="width: 0%;"></div>
+              <div class="reading">
+                <span class="reading-label">CO<sub>2</sub></span>
+                <div class="reading-line"><strong id="val-co2">--</strong><small>ppm</small></div>
+                <div class="meter"><span id="bar-co2" class="meter-fill co2"></span></div>
               </div>
-              <div class="metric-footer"><span>Trip &gt;60.0%</span><span class="threshold-mark">&gt;60</span></div>
-            </div>
-          </div>
-        </section>
-
-        <section id="card-air" class="telemetry-card">
-          <div class="card-header">
-            <div class="card-icon">A</div>
-            <div class="card-meta">
-              <h3 class="card-title">Air Quality Sensor</h3>
-              <span class="card-topic">sensor-air &middot; home/sensors/air</span>
-              <span id="fresh-air" class="card-freshness">WAITING FOR TELEMETRY</span>
-            </div>
-            <span id="badge-air" class="mini-status normal">WAIT</span>
-          </div>
-
-          <div class="card-metrics-grid">
-            <div class="metric-box">
-              <span class="metric-label">Smoke / Particulates</span>
-              <div class="metric-value-wrap">
-                <span id="val-smoke" class="metric-value">--</span>
-                <span class="metric-unit">ppm</span>
+              <div class="reading">
+                <span class="reading-label">Pressure</span>
+                <div class="reading-line"><strong id="val-pressure">--</strong><small>hPa</small></div>
+                <div class="meter"><span id="bar-pressure" class="meter-fill pressure"></span></div>
               </div>
-              <div class="meter-bar-track">
-                <div id="bar-smoke" class="meter-bar-fill smoke-bar" style="width: 0%;"></div>
+            </div>
+            <div class="sensor-foot"><span id="fresh-air">WAITING FOR TELEMETRY</span><span>VENT 900 PPM CO2</span></div>
+          </article>
+
+          <article class="sensor" id="card-camera">
+            <div class="sensor-head">
+              <span class="sensor-index">03</span>
+              <div class="sensor-name"><h2>Edge vision</h2><span>sensor-vision</span></div>
+              <span id="badge-vision" class="state-tag">WAIT</span>
+            </div>
+            <div class="camera-preview-box">
+              <div class="cam-overlay-grid"></div>
+              <div id="cam-smoke" class="cam-smoke hidden"></div>
+              <div id="cam-bounding-box" class="cam-bounding-box hidden">
+                <span class="bbox-label">FIRE <span id="bbox-confidence">0%</span></span>
               </div>
-              <div class="metric-footer"><span>Alarm trip &gt;100 ppm</span></div>
+              <div class="cam-meta-badge">CAM-01 / LIVING ROOM</div>
+              <div class="cam-status-label" id="cam-status-label">OBJECTS: WAITING</div>
             </div>
+            <div class="sensor-foot"><span id="fresh-vision">WAITING FOR TELEMETRY</span><span id="val-confidence">--</span></div>
+          </article>
 
-            <div class="metric-box">
-              <span class="metric-label">Barometric Pressure</span>
-              <div class="metric-value-wrap">
-                <span id="val-pressure" class="metric-value">--</span>
-                <span class="metric-unit">hPa</span>
+          <article class="sensor" id="card-occupancy">
+            <div class="sensor-head">
+              <span class="sensor-index">04</span>
+              <div class="sensor-name"><h2>Occupancy</h2><span>sensor-occupancy</span></div>
+              <span id="badge-occupancy" class="state-tag">WAIT</span>
+            </div>
+            <div class="sensor-readings three">
+              <div class="reading">
+                <span class="reading-label">Presence</span>
+                <div class="reading-line"><strong id="val-occupied">--</strong></div>
+                <span class="reading-note" id="val-people">0 people</span>
               </div>
-              <div class="meter-bar-track">
-                <div id="bar-pressure" class="meter-bar-fill pressure-bar" style="width: 0%;"></div>
+              <div class="reading">
+                <span class="reading-label">Ambient light</span>
+                <div class="reading-line"><strong id="val-lux">--</strong><small>lx</small></div>
+                <div class="meter"><span id="bar-lux" class="meter-fill lux"></span></div>
               </div>
-              <div class="metric-footer"><span>Indoor reference 1013 hPa</span></div>
+              <div class="reading">
+                <span class="reading-label">Zone</span>
+                <div class="reading-line"><strong class="text-value">LIVING</strong></div>
+                <span class="reading-note">mmWave / PIR</span>
+              </div>
             </div>
-          </div>
-        </section>
+            <div class="sensor-foot"><span id="fresh-occupancy">WAITING FOR TELEMETRY</span><span>LIGHTS &lt;80 LX</span></div>
+          </article>
 
-        <section id="card-camera" class="telemetry-card">
-          <div class="card-header">
-            <div class="card-icon">V</div>
-            <div class="card-meta">
-              <h3 class="card-title">Edge AI Vision</h3>
-              <span class="card-topic">sensor-vision &middot; home/sensors/vision/yolo</span>
-              <span id="fresh-vision" class="card-freshness">WAITING FOR TELEMETRY</span>
+          <article class="sensor" id="card-energy">
+            <div class="sensor-head">
+              <span class="sensor-index">05</span>
+              <div class="sensor-name"><h2>Energy</h2><span>sensor-energy</span></div>
+              <span id="badge-energy" class="state-tag">WAIT</span>
             </div>
-            <span id="badge-vision" class="mini-status normal">WAIT</span>
-          </div>
-
-          <div class="camera-preview-box">
-            <div class="cam-overlay-grid"></div>
-            <div id="cam-smoke" class="cam-smoke hidden"></div>
-            <div id="cam-bounding-box" class="cam-bounding-box hidden">
-              <span class="bbox-label">FIRE: <span id="bbox-confidence">94%</span></span>
+            <div class="sensor-readings three">
+              <div class="reading">
+                <span class="reading-label">Demand</span>
+                <div class="reading-line"><strong id="val-power">--</strong><small>kW</small></div>
+                <div class="meter"><span id="bar-power" class="meter-fill power"></span></div>
+              </div>
+              <div class="reading">
+                <span class="reading-label">Voltage</span>
+                <div class="reading-line"><strong id="val-voltage">--</strong><small>V</small></div>
+              </div>
+              <div class="reading">
+                <span class="reading-label">Today</span>
+                <div class="reading-line"><strong id="val-energy-today">--</strong><small>kWh</small></div>
+              </div>
             </div>
-            <div class="cam-live"><span class="cam-live-dot"></span> EDGE FEED</div>
-            <div class="cam-meta-badge">CAM-01 // LIVING-ROOM</div>
-            <div class="cam-status-label" id="cam-status-label">OBJECTS: WAITING</div>
-          </div>
-
-          <div class="metric-box full-width">
-            <div class="confidence-header">
-              <span class="metric-label">YOLO Fire Confidence</span>
-              <span id="val-confidence" class="metric-subval">--</span>
-            </div>
-            <div class="meter-bar-track">
-              <div id="bar-confidence" class="meter-bar-fill fire-bar" style="width: 0%;"></div>
-            </div>
-          </div>
-        </section>
+            <div class="sensor-foot"><span id="fresh-energy">WAITING FOR TELEMETRY</span><span>PEAK &gt;4.0 KW</span></div>
+          </article>
+        </div>
       </aside>
 
-      <!-- CENTER: 3D viewport overlays -->
-      <section id="center-viewport-hud" aria-label="3D scene information">
+      <section id="center-viewport-hud" aria-label="3D model and scenario state">
         <div class="scene-caption">
-          <span class="scene-caption-kicker">DIGITAL REPLICA</span>
+          <span>DIGITAL REPLICA</span>
           <strong>HOUSE / ZONE A</strong>
-          <span>LIVE PHYSICAL-TO-VIRTUAL SYNC</span>
+          <small>LIVE SYNTHETIC FEED</small>
         </div>
 
         <div id="simulation-hud" class="simulation-hud hidden" aria-live="polite">
-          <div id="simulation-icon" class="simulation-icon">&#9888;</div>
+          <span id="simulation-icon" class="simulation-icon">SIM</span>
           <div class="simulation-copy">
-            <span class="simulation-kicker">SIMULATION RUNNING</span>
-            <strong id="simulation-label">Fire Drill</strong>
+            <span class="simulation-kicker">SCENARIO ACTIVE</span>
+            <strong id="simulation-label">Scenario</strong>
             <div class="sim-progress-track"><div id="sim-progress-fill" class="sim-progress-fill"></div></div>
           </div>
-          <div class="sim-countdown"><span id="sim-countdown">45</span><small>SEC</small></div>
-          <button id="btn-stop-sim" class="sim-stop" type="button" title="Stop current simulation">STOP</button>
+          <div class="sim-countdown"><span id="sim-countdown">0</span><small>SEC</small></div>
+          <button id="btn-stop-sim" class="sim-stop" type="button">Stop</button>
+        </div>
+
+        <div id="replay-indicator" class="replay-indicator hidden">
+          <span class="replay-mark">REPLAY</span>
+          <strong id="replay-indicator-label">Historical sample</strong>
+          <button id="btn-exit-replay" type="button">Return live</button>
         </div>
 
         <div id="twin-reaction-alert" class="twin-reaction-alert hidden">
-          <span class="reaction-icon">&#9888;</span>
-          <span id="twin-reaction-text">TWIN REACTION ACTIVE</span>
+          <span class="reaction-mark">!</span>
+          <span id="twin-reaction-text">TWIN REACTION</span>
         </div>
 
         <div class="viewport-hints">
-          <span class="hint-item"><span class="kbd">LMB</span> Orbit</span>
-          <span class="hint-item"><span class="kbd">RMB</span> Pan</span>
-          <span class="hint-item"><span class="kbd">SCROLL</span> Zoom</span>
+          <span><b>LMB</b> Orbit</span>
+          <span><b>RMB</b> Pan</span>
+          <span><b>SCROLL</b> Zoom</span>
         </div>
       </section>
 
-      <!-- RIGHT: policies, actuators and audit -->
-      <aside id="actuators-panel" class="hud-panel glass-panel" aria-label="Policies and actuators">
-        <div class="panel-header">
-          <div class="panel-title-wrap">
-            <span class="panel-tag">REASON</span>
-            <h2 class="panel-title">POLICY ENGINE</h2>
-          </div>
-          <span class="source-topic">home/actuators/#</span>
+      <aside id="actuators-panel" class="rail policies-rail" aria-label="Automation policies">
+        <div class="rail-head">
+          <span class="rail-title">Automation</span>
+          <span class="rail-note">home/actuators/#</span>
         </div>
 
-        <section id="card-actuator-alarm" class="actuator-card">
-          <div class="actuator-header">
-            <div>
-              <div class="actuator-tag">POLICY 1 // SAFETY CRITICAL</div>
-              <h3 class="actuator-name">Emergency Fire Alarm</h3>
+        <div class="policy-list">
+          <article class="policy-card" data-policy="fire_safety">
+            <div class="policy-head">
+              <span class="policy-index">01</span>
+              <div class="policy-name"><h2>Fire emergency</h2><span id="trigger-alarm-source">Awaiting telemetry</span></div>
+              <span id="state-alarm" class="policy-state">OFF</span>
+              <label class="switch" title="Arm or disarm fire safety">
+                <input id="toggle-policy-fire_safety" type="checkbox" checked />
+                <span class="switch-track"><span class="switch-thumb"></span></span>
+              </label>
             </div>
-            <div id="state-alarm" class="actuator-badge off">
-              <span class="actuator-dot"></span>
-              <span id="text-alarm">ALARM: OFF</span>
+            <div class="policy-rule">fire OR smoke &gt; 100 PPM &rarr; ALARM</div>
+            <div class="policy-foot"><span>alarm</span><span id="policy-label-fire_safety" class="arm-label">ARMED</span></div>
+          </article>
+
+          <article class="policy-card" data-policy="climate_comfort">
+            <div class="policy-head">
+              <span class="policy-index">02</span>
+              <div class="policy-name"><h2>Climate comfort</h2><span id="mode-hvac">Standby</span></div>
+              <span id="state-hvac" class="policy-state">OFF</span>
+              <label class="switch" title="Arm or disarm climate comfort">
+                <input id="toggle-policy-climate_comfort" type="checkbox" checked />
+                <span class="switch-track"><span class="switch-thumb"></span></span>
+              </label>
             </div>
-          </div>
+            <div class="policy-rule">temp &gt; 28 C AND humidity &gt; 60 % &rarr; COOL</div>
+            <div class="policy-foot"><span>hvac</span><span id="policy-label-climate_comfort" class="arm-label">ARMED</span></div>
+          </article>
 
-          <div class="policy-rule-box">
-            <span class="rule-title">Active logic</span>
-            <code class="rule-code">IF fire_found OR smoke &gt; 100 &rarr; ALARM ON<br />CLEAR WHEN no fire AND smoke &le; 85</code>
-          </div>
-
-          <div class="policy-enable-row">
-            <span class="policy-enable-copy">Automation armed</span>
-            <label class="switch" title="Arm or disarm the fire safety policy">
-              <input id="toggle-policy-fire_safety" type="checkbox" checked />
-              <span class="switch-track"><span class="switch-thumb"></span></span>
-              <span id="policy-label-fire_safety" class="switch-label">ARMED</span>
-            </label>
-          </div>
-
-          <div class="actuator-meta">
-            <span class="meta-label">Trigger source</span>
-            <span id="trigger-alarm-source" class="meta-value">Awaiting telemetry</span>
-          </div>
-        </section>
-
-        <section id="card-actuator-hvac" class="actuator-card">
-          <div class="actuator-header">
-            <div>
-              <div class="actuator-tag">POLICY 2 // COMFORT &amp; CLIMATE</div>
-              <h3 class="actuator-name">Smart HVAC Climate Unit</h3>
+          <article class="policy-card" data-policy="air_quality">
+            <div class="policy-head">
+              <span class="policy-index">03</span>
+              <div class="policy-name"><h2>Fresh-air ventilation</h2><span id="mode-ventilation">Closed</span></div>
+              <span id="state-ventilation" class="policy-state">OFF</span>
+              <label class="switch" title="Arm or disarm fresh-air ventilation">
+                <input id="toggle-policy-air_quality" type="checkbox" checked />
+                <span class="switch-track"><span class="switch-thumb"></span></span>
+              </label>
             </div>
-            <div id="state-hvac" class="actuator-badge off">
-              <span class="actuator-dot"></span>
-              <span id="text-hvac">HVAC: IDLE</span>
+            <div class="policy-rule">smoke &gt; 40 OR CO<sub>2</sub> &gt; 900 &rarr; VENT</div>
+            <div class="policy-foot"><span>ventilation</span><span id="policy-label-air_quality" class="arm-label">ARMED</span></div>
+          </article>
+
+          <article class="policy-card" data-policy="occupancy_lighting">
+            <div class="policy-head">
+              <span class="policy-index">04</span>
+              <div class="policy-name"><h2>Occupancy lighting</h2><span id="mode-lighting">Ambient</span></div>
+              <span id="state-lighting" class="policy-state">OFF</span>
+              <label class="switch" title="Arm or disarm occupancy lighting">
+                <input id="toggle-policy-occupancy_lighting" type="checkbox" checked />
+                <span class="switch-track"><span class="switch-thumb"></span></span>
+              </label>
             </div>
-          </div>
+            <div class="policy-rule">occupied AND lux &lt; 80 &rarr; LIGHTS</div>
+            <div class="policy-foot"><span>lighting</span><span id="policy-label-occupancy_lighting" class="arm-label">ARMED</span></div>
+          </article>
 
-          <div class="policy-rule-box">
-            <span class="rule-title">Active logic</span>
-            <code class="rule-code">IF temp &gt; 28.0&deg;C AND humidity &gt; 60% &rarr; COOL<br />CLEAR WHEN temp &lt; 27.0&deg;C OR humidity &lt; 57%</code>
-          </div>
+          <article class="policy-card" data-policy="peak_demand">
+            <div class="policy-head">
+              <span class="policy-index">05</span>
+              <div class="policy-name"><h2>Peak-demand advisory</h2><span id="mode-energy-alert">Normal</span></div>
+              <span id="state-energy-alert" class="policy-state">OFF</span>
+              <label class="switch" title="Arm or disarm peak-demand advisory">
+                <input id="toggle-policy-peak_demand" type="checkbox" checked />
+                <span class="switch-track"><span class="switch-thumb"></span></span>
+              </label>
+            </div>
+            <div class="policy-rule">demand &gt; 4.0 kW &rarr; ADVISORY</div>
+            <div class="policy-foot"><span>energy alert</span><span id="policy-label-peak_demand" class="arm-label">ARMED</span></div>
+          </article>
+        </div>
 
-          <div class="policy-enable-row">
-            <span class="policy-enable-copy">Automation armed</span>
-            <label class="switch" title="Arm or disarm the climate comfort policy">
-              <input id="toggle-policy-climate_comfort" type="checkbox" checked />
-              <span class="switch-track"><span class="switch-thumb"></span></span>
-              <span id="policy-label-climate_comfort" class="switch-label">ARMED</span>
-            </label>
-          </div>
-
-          <div class="actuator-meta">
-            <span class="meta-label">Operation mode</span>
-            <span id="mode-hvac" class="meta-value">Standby</span>
-          </div>
-        </section>
-
-        <section id="card-event-log" class="event-log-card">
-          <div class="log-header">
-            <h3 class="log-title">System Event Audit Log</h3>
-            <span id="log-count" class="log-badge">0 events</span>
-          </div>
+        <div class="event-block">
+          <div class="event-head"><span>Event log</span><span id="log-count">0 events</span></div>
           <div id="event-log-container" class="event-log-container" aria-live="polite">
             <div class="log-entry system">
-              <span class="log-time">[BOOT]</span>
-              <span class="log-msg">Connecting to the twin gateway...</span>
+              <span class="log-time">[BOOT]</span><span class="log-msg">Connecting to gateway...</span>
             </div>
           </div>
-        </section>
+        </div>
       </aside>
     </main>
 
-    <footer id="footer-toolbar" class="glass-panel">
-      <div class="toolbar-section scenario-section">
-        <span class="toolbar-label">SCENARIO INJECTION</span>
-        <button id="btn-sim-fire" class="ctrl-btn fire-btn" data-scenario="fire" type="button" title="Run a simulated fire drill">
-          <span class="btn-icon">&#128293;</span> Fire Drill
-        </button>
-        <button id="btn-sim-smoke" class="ctrl-btn smoke-btn" data-scenario="smoke" type="button" title="Inject a critical smoke spike">
-          <span class="btn-icon">&#128168;</span> Smoke Spike
-        </button>
-        <button id="btn-sim-heat" class="ctrl-btn heat-btn" data-scenario="heatwave" type="button" title="Run a heat and humidity scenario">
-          <span class="btn-icon">&#9728;</span> Heatwave
-        </button>
-        <button id="btn-reset" class="ctrl-btn reset-btn" type="button" title="Return all sensors to nominal">
-          <span class="btn-icon">&#8635;</span> Nominal
-        </button>
-        <label class="duration-control" title="How long the scenario should run">
-          <span>RUN</span>
+    <section id="data-panel" class="data-panel" aria-label="Telemetry recorder and policy lab">
+      <div class="data-head">
+        <div class="data-title">
+          <span class="data-kicker">DATA RECORDER</span>
+          <h2>Telemetry history, replay and policy simulation</h2>
+        </div>
+        <div class="data-meta">
+          <span id="recording-count">0 samples</span>
+          <span id="recording-status" class="record-status">REC</span>
+          <button id="data-panel-toggle" class="ghost-button" type="button">Hide</button>
+        </div>
+      </div>
+      <div class="data-body">
+        <div class="recorder-pane">
+          <div class="pane-head"><span>Recorded samples</span><span>newest first</span></div>
+          <div class="sample-scroll">
+            <table class="sample-table">
+              <thead>
+                <tr><th>Time</th><th>Temp</th><th>Smoke</th><th>CO2</th><th>kW</th><th>Occ</th><th>State</th></tr>
+              </thead>
+              <tbody id="recording-body"></tbody>
+            </table>
+          </div>
+          <div class="recorder-foot">
+            <span>Persisted to backend volume</span>
+            <button id="btn-clear-recording" class="ghost-button" type="button">Clear</button>
+          </div>
+        </div>
+
+        <div class="playback-pane">
+          <div class="pane-head"><span>Replay</span><span id="replay-mode-label">LIVE STATE</span></div>
+          <div class="replay-readout">
+            <div><span>Sample</span><strong id="replay-timestamp">Live</strong></div>
+            <div><span>Scenario</span><strong id="replay-scenario">Nominal</strong></div>
+          </div>
+          <div class="replay-controls">
+            <button id="btn-replay-prev" class="icon-button" type="button" title="Previous sample">&larr;</button>
+            <button id="btn-replay-play" class="control-button" type="button">Play</button>
+            <button id="btn-replay-next" class="icon-button" type="button" title="Next sample">&rarr;</button>
+            <select id="replay-speed" class="select-control" title="Playback speed">
+              <option value="0.5">0.5x</option>
+              <option value="1" selected>1x</option>
+              <option value="2">2x</option>
+              <option value="4">4x</option>
+            </select>
+            <button id="btn-replay-live" class="ghost-button" type="button">Live</button>
+          </div>
+          <div class="replay-progress"><span id="replay-progress-fill"></span></div>
+          <p id="replay-caption" class="replay-caption">Select a recorded sample, or press Play to replay the buffer.</p>
+        </div>
+
+        <div class="lab-pane">
+          <div class="pane-head"><span>Policy lab</span><span>dry run</span></div>
+          <div class="lab-grid">
+            <label>Temp C<input id="lab-temperature" type="number" step="0.1" /></label>
+            <label>RH %<input id="lab-moisture" type="number" step="0.1" /></label>
+            <label>Smoke ppm<input id="lab-smoke" type="number" step="1" /></label>
+            <label>CO2 ppm<input id="lab-co2" type="number" step="10" /></label>
+            <label>Light lx<input id="lab-lux" type="number" step="1" /></label>
+            <label>Demand kW<input id="lab-power" type="number" step="0.1" /></label>
+            <label class="check-label"><input id="lab-occupied" type="checkbox" /> Occupied</label>
+            <label class="check-label"><input id="lab-fire" type="checkbox" /> Fire</label>
+          </div>
+          <div class="lab-actions">
+            <button id="btn-lab-fill" class="ghost-button" type="button">Use selected</button>
+            <button id="btn-lab-run" class="primary-button" type="button">Evaluate &amp; preview</button>
+          </div>
+          <div id="lab-results" class="lab-results">
+            <span class="lab-empty">No dry run yet.</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <footer id="footer-toolbar">
+      <div class="toolbar-group scenario-group">
+        <span class="toolbar-label">Scenario injection</span>
+        <button id="btn-sim-fire" class="scenario-button fire" data-scenario="fire" type="button"><i></i>Fire</button>
+        <button id="btn-sim-smoke" class="scenario-button smoke" data-scenario="smoke" type="button"><i></i>Smoke</button>
+        <button id="btn-sim-heat" class="scenario-button heat" data-scenario="heatwave" type="button"><i></i>Heatwave</button>
+        <button id="btn-sim-evening" class="scenario-button evening" data-scenario="evening" type="button"><i></i>Evening peak</button>
+        <button id="btn-reset" class="scenario-button nominal" type="button"><i></i>Nominal</button>
+        <label class="duration-control">Run
           <select id="sim-duration">
-            <option value="30">30s</option>
-            <option value="45" selected>45s</option>
-            <option value="60">60s</option>
-            <option value="90">90s</option>
+            <option value="30">30 s</option>
+            <option value="45" selected>45 s</option>
+            <option value="60">60 s</option>
+            <option value="90">90 s</option>
           </select>
         </label>
       </div>
-
-      <div class="toolbar-section camera-section">
-        <span class="toolbar-label">CAMERA</span>
-        <button id="btn-cam-iso" class="ctrl-btn cam-btn active" type="button">Isometric</button>
-        <button id="btn-cam-front" class="ctrl-btn cam-btn" type="button">Front</button>
-        <button id="btn-cam-top" class="ctrl-btn cam-btn" type="button">Top</button>
-        <button id="btn-cam-hvac" class="ctrl-btn cam-btn" type="button">HVAC</button>
+      <div class="toolbar-group camera-group">
+        <span class="toolbar-label">Camera</span>
+        <button id="btn-cam-iso" class="camera-button active" type="button">Isometric</button>
+        <button id="btn-cam-front" class="camera-button" type="button">Front</button>
+        <button id="btn-cam-top" class="camera-button" type="button">Top</button>
+        <button id="btn-cam-hvac" class="camera-button" type="button">HVAC</button>
       </div>
     </footer>
   </div>

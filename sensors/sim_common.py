@@ -31,7 +31,7 @@ import paho.mqtt.client as mqtt
 LOGGER = logging.getLogger("sensor-runtime")
 
 SIMULATION_TOPIC = os.getenv("SIMULATION_TOPIC", "home/simulation/control")
-KNOWN_SCENARIOS = {"nominal", "heatwave", "fire", "smoke"}
+KNOWN_SCENARIOS = {"nominal", "heatwave", "fire", "smoke", "evening"}
 
 
 def utc_now_iso() -> str:
