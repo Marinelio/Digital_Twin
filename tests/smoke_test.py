@@ -83,13 +83,43 @@ def main():
 
         catalogue = request_json(base_url, "/api/scenarios")
         scenario_ids = {scenario["id"] for scenario in catalogue["scenarios"]}
-        check({"nominal", "fire", "smoke", "heatwave"} <= scenario_ids, "scenario catalogue is complete")
+        check({"nominal", "fire", "smoke", "heatwave", "evening"} <= scenario_ids, "scenario catalogue is complete")
+        policies = request_json(base_url, "/api/policies")["policies"]
+        check(len(policies) == 5, "five policies are registered", str(len(policies)))
 
         # Begin from a clean, fully armed state.
         stop(base_url)
-        set_policy(base_url, "fire_safety", True)
-        set_policy(base_url, "climate_comfort", True)
+        for policy_id in policies:
+            set_policy(base_url, policy_id, True)
         wait_for(base_url, "simulation stopped before starting", lambda s: not s["simulation"]["active"], timeout=6)
+
+        initial = state(base_url)
+        check(
+            {"occupancy", "energy"} <= set(initial["sensors"].keys())
+            and initial["sensors"]["air"].get("co2_ppm") is not None,
+            "occupancy, energy and CO2 telemetry are present",
+        )
+
+        recording = request_json(base_url, "/api/recording?limit=5")
+        check(recording.get("ok") is True and recording.get("count", 0) > 0, "telemetry recorder has samples")
+        check(len(recording.get("samples", [])) <= 5, "recording limit is respected")
+
+        dry_run = request_json(
+            base_url,
+            "/api/policy-simulate",
+            "POST",
+            {
+                "readings": {
+                    "climate": {"temperature": 31, "moisture": 66},
+                    "air": {"smoke_level": 120, "co2_ppm": 1100},
+                    "vision": {"fire_found": True, "confidence": 0.96},
+                    "occupancy": {"occupied": True, "lux": 45},
+                    "energy": {"power_kw": 4.8},
+                }
+            },
+        )
+        check(len(dry_run.get("decisions", [])) == 5, "policy dry-run returns five decisions")
+        check(len(dry_run.get("triggered", [])) == 5, "all five policies trigger in the stress scenario")
 
         # Reject bad input instead of partially mutating state.
         try:
@@ -134,6 +164,27 @@ def main():
         stop(base_url)
         check(not state(base_url)["simulation"]["active"], "heatwave simulation stopped")
 
+        # -- Evening / lighting + energy policies -----------------------
+        print("\n-- Evening peak scenario --")
+        response = request_json(base_url, "/api/simulations", "POST", {"scenario": "evening", "durationSeconds": 30})
+        check(response.get("ok") is True, "evening simulation accepted")
+        evening = wait_for(
+            base_url,
+            "lighting and peak-demand policies both activate",
+            lambda s: s["actuators"]["lighting"]["status"] == "ON"
+            and s["actuators"]["energy_alert"]["status"] == "ON",
+            timeout=22,
+        )
+        check(evening["policies"]["occupancy_lighting"]["status"] == "ACTIVE", "lighting policy reports ACTIVE")
+        check(evening["policies"]["peak_demand"]["status"] == "ACTIVE", "peak-demand policy reports ACTIVE")
+
+        set_policy(base_url, "occupancy_lighting", False)
+        wait_for(base_url, "disarming lighting policy forces lights off", lambda s: s["actuators"]["lighting"]["status"] == "OFF", timeout=6)
+        set_policy(base_url, "occupancy_lighting", True)
+        wait_for(base_url, "rearming lighting policy restores lights", lambda s: s["actuators"]["lighting"]["status"] == "ON", timeout=8)
+
+        stop(base_url)
+
         # -- Fire / safety policy ---------------------------------------
         print("\n-- Fire drill scenario --")
         response = request_json(base_url, "/api/simulations", "POST", {"scenario": "fire", "durationSeconds": 20})
@@ -156,6 +207,12 @@ def main():
             or "smoke" in (fire_state["actuators"]["alarm"].get("trigger") or "").lower(),
             "alarm carries a human-readable trigger",
         )
+        wait_for(
+            base_url,
+            "fresh-air ventilation reacts to fire smoke",
+            lambda s: s["actuators"]["ventilation"]["status"] == "ON",
+            timeout=12,
+        )
 
         stop(base_url)
         wait_for(
@@ -174,8 +231,8 @@ def main():
     finally:
         try:
             stop(base_url)
-            set_policy(base_url, "fire_safety", True)
-            set_policy(base_url, "climate_comfort", True)
+            for policy_id in ("fire_safety", "climate_comfort", "air_quality", "occupancy_lighting", "peak_demand"):
+                set_policy(base_url, policy_id, True)
         except Exception:
             pass
 

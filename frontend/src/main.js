@@ -14,12 +14,17 @@
 const twinState = {
   sensors: {
     climate: { temperature: null, moisture: null, lastUpdated: null, online: false, scenario: 'nominal' },
-    air: { smoke_level: null, pressure: null, lastUpdated: null, online: false, scenario: 'nominal' },
+    air: { smoke_level: null, co2_ppm: null, pressure: null, lastUpdated: null, online: false, scenario: 'nominal' },
     vision: { fire_found: false, confidence: 0, smoke_visible: false, lastUpdated: null, online: false, scenario: 'nominal' },
+    occupancy: { occupied: false, people: 0, lux: null, lastUpdated: null, online: false, scenario: 'nominal' },
+    energy: { power_kw: null, voltage: null, current_a: null, energy_today_kwh: null, lastUpdated: null, online: false, scenario: 'nominal' },
   },
   actuators: {
     alarm: { status: 'OFF', trigger: 'Awaiting telemetry' },
     hvac: { status: 'OFF', mode: 'IDLE' },
+    ventilation: { status: 'OFF', mode: 'CLOSED' },
+    lighting: { status: 'OFF', mode: 'AMBIENT' },
+    energy_alert: { status: 'OFF', mode: 'NORMAL' },
   },
   policies: {},
   simulation: {
@@ -35,6 +40,19 @@ const twinState = {
   scenarios: [],
   connected: false,
   selectedDuration: 45,
+  replay: {
+    active: false,
+    playing: false,
+    mode: 'live',
+    samples: [],
+    index: -1,
+    timer: null,
+    selectedId: null,
+  },
+  recording: {
+    samples: [],
+    selectedId: null,
+  },
 };
 
 let ws = null;
@@ -42,6 +60,8 @@ let reconnectTimer = null;
 let reconnectAttempts = 0;
 let stateInitialized = false;
 let eventCount = 0;
+let recordingRefreshTimer = null;
+let labDebounce = null;
 
 const SENSOR_STALE_MS = 12000;
 
@@ -78,46 +98,11 @@ let clock = null;
 // Kept as plain arrays so this script can still boot the dashboard when WebGL
 // (or the vendored Three.js file) is unavailable.
 const CAMERA_PRESETS = {
-  iso: { pos: [12.5, 9.5, 15], target: [0, 2.5, 0] },
-  front: { pos: [0, 4.4, 19], target: [0, 2.8, 0] },
-  top: { pos: [0.1, 23, 0.1], target: [0, 0.5, 0] },
-  hvac: { pos: [7.2, 4.1, 6.2], target: [3.8, 1.9, 0] },
+  iso: { pos: [14.5, 11.5, 17.5], target: [0, 0.3, 0] },
+  front: { pos: [0, 5.2, 21], target: [0, 1.0, 0] },
+  top: { pos: [0.1, 24, 0.1], target: [0, 0.2, 0] },
+  hvac: { pos: [7.6, 4.4, 6.8], target: [3.8, 1.6, 0] },
 };
-
-// ---------------------------------------------------------------------------
-// Small DOM helpers
-// ---------------------------------------------------------------------------
-function byId(id) {
-  return document.getElementById(id);
-}
-
-function setText(id, text) {
-  const element = byId(id);
-  if (element) element.textContent = text;
-}
-
-function clamp(value, min, max) {
-  return Math.min(max, Math.max(min, value));
-}
-
-function isFiniteNumber(value) {
-  return typeof value === 'number' && Number.isFinite(value);
-}
-
-function formatAge(iso) {
-  if (!iso) return { ageSeconds: null, stale: true };
-  const timestamp = Date.parse(iso);
-  if (!Number.isFinite(timestamp)) return { ageSeconds: null, stale: true };
-  const ageSeconds = Math.max(0, Math.round((Date.now() - timestamp) / 1000));
-  return { ageSeconds, stale: ageSeconds * 1000 > SENSOR_STALE_MS };
-}
-
-function formatFreshness(iso, stale) {
-  const age = formatAge(iso);
-  if (age.ageSeconds === null) return 'WAITING FOR TELEMETRY';
-  if (age.stale || stale) return 'STALE / LAST FRAME ' + age.ageSeconds + 'S AGO';
-  return 'LIVE / ' + age.ageSeconds + 'S AGO';
-}
 
 // ---------------------------------------------------------------------------
 // 3D scene
@@ -915,10 +900,20 @@ function buildWebSocketUrl() {
   return protocol + '//' + host + ':8080';
 }
 
+function buildApiBase() {
+  const override = new URLSearchParams(window.location.search).get('api');
+  if (override) return override.replace(/\/$/, '');
+  const protocol = window.location.protocol === 'https:' ? 'https:' : 'http:';
+  const host = window.location.hostname || 'localhost';
+  return protocol + '//' + host + ':8080';
+}
+
+const API_BASE = buildApiBase();
+
 function connectWebSocket() {
   const url = buildWebSocketUrl();
   console.log('[WS] Connecting to ' + url);
-  updateConnectionBadge(false, 'WS CONNECTING...');
+  updateConnectionBadge(false, 'CONNECTING');
 
   try {
     ws = new WebSocket(url);
@@ -931,11 +926,12 @@ function connectWebSocket() {
   ws.onopen = () => {
     twinState.connected = true;
     reconnectAttempts = 0;
-    updateConnectionBadge(true, 'LIVE // WS CONNECTED');
+    updateConnectionBadge(true, 'LIVE');
     if (reconnectTimer) {
       clearTimeout(reconnectTimer);
       reconnectTimer = null;
     }
+    fetchRecording();
   };
 
   ws.onmessage = (event) => {
@@ -951,7 +947,7 @@ function connectWebSocket() {
 
   ws.onclose = () => {
     twinState.connected = false;
-    updateConnectionBadge(false, 'WS RECONNECTING...');
+    updateConnectionBadge(false, 'RECONNECTING');
     scheduleReconnect();
   };
 
@@ -973,23 +969,28 @@ function scheduleReconnect() {
 function handleServerMessage(message) {
   if (message.type === 'INIT_STATE') {
     twinState.scenarios = Array.isArray(message.scenarios) ? message.scenarios : twinState.scenarios;
+    if (twinState.replay.active) return;
     applyState(message.state);
     renderAll();
-    if (Array.isArray(message.state && message.state.history)) {
-      renderHistory(message.state.history);
-    }
+    if (message.state && Array.isArray(message.state.history)) renderHistory(message.state.history);
     if (!stateInitialized) {
       stateInitialized = true;
-      addToast('Digital twin gateway online.', 'success');
+      addToast('Twin gateway online. Recorder is live.', 'success');
     }
     return;
   }
 
-  if (message.type === 'TELEMETRY_UPDATE' || message.type === 'ACTUATOR_UPDATE' ||
-      message.type === 'POLICY_UPDATE' || message.type === 'SIMULATION_UPDATE' ||
-      message.type === 'SYSTEM_STATUS') {
-    applyState(message.state);
-    renderAll();
+  if (message.type === 'RECORDING_SAMPLE' && message.sample) {
+    addRecordingSample(message.sample, message.count);
+    return;
+  }
+
+  if (message.type === 'RECORDING_CLEARED') {
+    twinState.recording.samples = [];
+    twinState.recording.selectedId = null;
+    renderRecordingTable();
+    setText('recording-count', '0 samples');
+    if (twinState.replay.active) exitReplay(true);
     return;
   }
 
@@ -1002,7 +1003,7 @@ function handleServerMessage(message) {
     if (message.result && message.result.message) {
       addToast(message.result.message, message.result.ok === false ? 'error' : 'success');
     }
-    if (message.state) {
+    if (message.state && !twinState.replay.active) {
       applyState(message.state);
       renderAll();
     }
@@ -1013,6 +1014,14 @@ function handleServerMessage(message) {
     addToast(message.error || 'Command rejected.', 'error');
     renderPolicies();
     return;
+  }
+
+  if (message.type === 'TELEMETRY_UPDATE' || message.type === 'ACTUATOR_UPDATE' ||
+      message.type === 'POLICY_UPDATE' || message.type === 'SIMULATION_UPDATE' ||
+      message.type === 'SYSTEM_STATUS') {
+    if (twinState.replay.active) return;
+    applyState(message.state);
+    renderAll();
   }
 }
 
@@ -1029,191 +1038,362 @@ function applyState(state) {
 function updateConnectionBadge(connected, text) {
   const badge = byId('connection-badge');
   const label = byId('connection-status-text');
-  if (badge) badge.className = 'status-badge ' + (connected ? 'connected' : 'disconnected');
+  if (badge) badge.className = 'connection-badge ' + (connected ? 'connected' : 'disconnected');
   if (label) label.textContent = text;
 }
 
 // ---------------------------------------------------------------------------
-// Dashboard rendering
+// Small DOM/number helpers
+// ---------------------------------------------------------------------------
+function byId(id) {
+  return document.getElementById(id);
+}
+
+function setText(id, text) {
+  const node = byId(id);
+  if (node) node.textContent = text;
+}
+
+function clamp(value, min, max) {
+  return Math.min(max, Math.max(min, value));
+}
+
+function isFiniteNumber(value) {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+function setBar(id, percent) {
+  const bar = byId(id);
+  if (bar) bar.style.width = clamp(percent, 0, 100).toFixed(1) + '%';
+}
+
+function setTag(id, text, tone) {
+  const tag = byId(id);
+  if (!tag) return;
+  tag.textContent = text;
+  tag.className = 'state-tag ' + (tone || '');
+}
+
+function formatAge(iso) {
+  if (!iso) return { ageSeconds: null, stale: true };
+  const timestamp = Date.parse(iso);
+  if (!Number.isFinite(timestamp)) return { ageSeconds: null, stale: true };
+  const ageSeconds = Math.max(0, Math.round((Date.now() - timestamp) / 1000));
+  return { ageSeconds, stale: ageSeconds * 1000 > SENSOR_STALE_MS };
+}
+
+function formatFreshness(iso) {
+  const age = formatAge(iso);
+  if (age.ageSeconds === null) return 'WAITING FOR TELEMETRY';
+  if (age.stale || !twinState.connected) return 'STALE / LAST FRAME ' + age.ageSeconds + 's AGO';
+  return 'LIVE / ' + age.ageSeconds + 's AGO';
+}
+
+function formatClock(iso) {
+  const date = iso ? new Date(iso) : new Date();
+  if (Number.isNaN(date.getTime())) return '--:--:--';
+  return date.toLocaleTimeString('en-GB', { hour12: false });
+}
+
+function valueOrDash(value, digits) {
+  if (!isFiniteNumber(value)) return '--';
+  return digits === undefined ? String(value) : value.toFixed(digits);
+}
+
+// ---------------------------------------------------------------------------
+// Sensor rendering
 // ---------------------------------------------------------------------------
 function renderAll() {
   renderTelemetry();
-  renderActuators();
   renderPolicies();
+  renderActuators();
   renderSimulationHud();
+  renderReplayUi();
   renderFreshness();
+  maybeFillLabFromLive();
 }
 
 function renderTelemetry() {
   const climate = twinState.sensors.climate || {};
   const air = twinState.sensors.air || {};
   const vision = twinState.sensors.vision || {};
+  const occupancy = twinState.sensors.occupancy || {};
+  const energy = twinState.sensors.energy || {};
 
   // Climate ---------------------------------------------------------------
-  const temp = isFiniteNumber(climate.temperature) ? climate.temperature : null;
+  const temperature = isFiniteNumber(climate.temperature) ? climate.temperature : null;
   const moisture = isFiniteNumber(climate.moisture) ? climate.moisture : null;
+  setText('val-temperature', valueOrDash(temperature, 1));
+  setText('val-moisture', valueOrDash(moisture, 1));
+  setBar('bar-temperature', temperature === null ? 0 : ((temperature - 15) / 20) * 100);
+  setBar('bar-moisture', moisture === null ? 0 : moisture);
 
-  setText('val-temperature', temp === null ? '--' : temp.toFixed(1));
-  setText('val-moisture', moisture === null ? '--' : moisture.toFixed(1));
-  setBarWidth('bar-temperature', temp === null ? 0 : ((temp - 15) / 20) * 100);
-  setBarWidth('bar-moisture', moisture === null ? 0 : moisture);
-
-  const badgeClimate = byId('badge-climate');
-  if (badgeClimate) {
-    if (temp === null || moisture === null) {
-      badgeClimate.textContent = 'WAIT';
-      badgeClimate.className = 'mini-status normal';
-    } else if (temp > 28 && moisture > 60) {
-      badgeClimate.textContent = 'HOT & HUMID';
-      badgeClimate.className = 'mini-status danger';
-    } else if (temp > 28 || moisture > 60) {
-      badgeClimate.textContent = 'ELEVATED';
-      badgeClimate.className = 'mini-status warning';
-    } else {
-      badgeClimate.textContent = 'COMFORT';
-      badgeClimate.className = 'mini-status normal';
-    }
+  if (temperature === null || moisture === null) {
+    setTag('badge-climate', 'WAIT', '');
+  } else if (temperature > 28 && moisture > 60) {
+    setTag('badge-climate', 'HOT / HUMID', 'danger');
+  } else if (temperature > 28 || moisture > 60) {
+    setTag('badge-climate', 'ELEVATED', 'warning');
+  } else {
+    setTag('badge-climate', 'COMFORT', 'normal');
   }
 
   // Air -------------------------------------------------------------------
   const smoke = isFiniteNumber(air.smoke_level) ? air.smoke_level : null;
+  const co2 = isFiniteNumber(air.co2_ppm) ? air.co2_ppm : null;
   const pressure = isFiniteNumber(air.pressure) ? air.pressure : null;
-
   setText('val-smoke', smoke === null ? '--' : String(Math.round(smoke)));
-  setText('val-pressure', pressure === null ? '--' : pressure.toFixed(1));
-  setBarWidth('bar-smoke', smoke === null ? 0 : (smoke / 160) * 100);
-  setBarWidth('bar-pressure', pressure === null ? 0 : ((pressure - 995) / 30) * 100);
+  setText('val-co2', co2 === null ? '--' : String(Math.round(co2)));
+  setText('val-pressure', valueOrDash(pressure, 1));
+  setBar('bar-smoke', smoke === null ? 0 : (smoke / 160) * 100);
+  setBar('bar-co2', co2 === null ? 0 : ((co2 - 380) / 1200) * 100);
+  setBar('bar-pressure', pressure === null ? 0 : ((pressure - 995) / 30) * 100);
 
-  const badgeAir = byId('badge-air');
-  if (badgeAir) {
-    if (smoke === null) {
-      badgeAir.textContent = 'WAIT';
-      badgeAir.className = 'mini-status normal';
-    } else if (smoke > 100) {
-      badgeAir.textContent = 'HAZARDOUS';
-      badgeAir.className = 'mini-status danger';
-    } else if (smoke > 50) {
-      badgeAir.textContent = 'MODERATE';
-      badgeAir.className = 'mini-status warning';
-    } else {
-      badgeAir.textContent = 'CLEAN';
-      badgeAir.className = 'mini-status normal';
-    }
+  if (smoke === null) {
+    setTag('badge-air', 'WAIT', '');
+  } else if (smoke > 100) {
+    setTag('badge-air', 'HAZARD', 'danger');
+  } else if (co2 !== null && co2 > 900) {
+    setTag('badge-air', 'CO2 HIGH', 'danger');
+  } else if (smoke > 40 || (co2 !== null && co2 > 700)) {
+    setTag('badge-air', 'VENT', 'warning');
+  } else {
+    setTag('badge-air', 'CLEAN', 'normal');
   }
 
   // Vision ----------------------------------------------------------------
   const fireFound = vision.fire_found === true;
   const confidence = isFiniteNumber(vision.confidence) ? vision.confidence : 0;
   const smokeVisible = vision.smoke_visible === true;
+  const cameraBox = byId('cam-bounding-box');
+  const cameraSmoke = byId('cam-smoke');
+  const cameraStatus = byId('cam-status-label');
 
   setText('val-confidence', vision.lastUpdated ? (confidence * 100).toFixed(1) + '%' : '--');
-  setBarWidth('bar-confidence', confidence * 100);
+  if (cameraBox) cameraBox.classList.toggle('hidden', !fireFound);
+  setText('bbox-confidence', Math.round(confidence * 100) + '%');
+  if (cameraSmoke) cameraSmoke.classList.toggle('hidden', !(smokeVisible || (smoke !== null && smoke > 50)));
 
-  const bbox = byId('cam-bounding-box');
-  const bboxConfidence = byId('bbox-confidence');
-  const camSmoke = byId('cam-smoke');
-  const badgeVision = byId('badge-vision');
-  const camStatus = byId('cam-status-label');
-
-  if (bbox) bbox.classList.toggle('hidden', !fireFound);
-  if (bboxConfidence) bboxConfidence.textContent = Math.round(confidence * 100) + '%';
-  if (camSmoke) camSmoke.classList.toggle('hidden', !(smokeVisible || (smoke !== null && smoke > 50)));
-
-  if (badgeVision) {
-    if (!vision.lastUpdated) {
-      badgeVision.textContent = 'WAIT';
-      badgeVision.className = 'mini-status normal';
-    } else if (fireFound) {
-      badgeVision.textContent = 'FIRE';
-      badgeVision.className = 'mini-status danger';
-    } else if (smokeVisible) {
-      badgeVision.textContent = 'SMOKE HAZE';
-      badgeVision.className = 'mini-status warning';
-    } else {
-      badgeVision.textContent = 'CLEAR';
-      badgeVision.className = 'mini-status normal';
-    }
+  if (!vision.lastUpdated) {
+    setTag('badge-vision', 'WAIT', '');
+    if (cameraStatus) cameraStatus.textContent = 'OBJECTS: WAITING';
+  } else if (fireFound) {
+    setTag('badge-vision', 'FIRE', 'danger');
+    if (cameraStatus) cameraStatus.textContent = 'OBJECT: FIRE / FLAME';
+  } else if (smokeVisible) {
+    setTag('badge-vision', 'SMOKE HAZE', 'warning');
+    if (cameraStatus) cameraStatus.textContent = 'OBJECT: SMOKE ONLY';
+  } else {
+    setTag('badge-vision', 'CLEAR', 'normal');
+    if (cameraStatus) cameraStatus.textContent = 'OBJECTS: NONE';
   }
 
-  if (camStatus) {
-    if (!vision.lastUpdated) camStatus.textContent = 'OBJECTS: WAITING';
-    else if (fireFound) camStatus.textContent = 'OBJECT: FIRE / FLAME';
-    else if (smokeVisible) camStatus.textContent = 'OBJECT: SMOKE ONLY';
-    else camStatus.textContent = 'OBJECTS: NONE';
+  // Occupancy -------------------------------------------------------------
+  const occupied = occupancy.occupied === true;
+  const people = isFiniteNumber(occupancy.people) ? occupancy.people : 0;
+  const lux = isFiniteNumber(occupancy.lux) ? occupancy.lux : null;
+  setText('val-occupied', occupancy.lastUpdated ? (occupied ? 'YES' : 'NO') : '--');
+  setText('val-people', people === 1 ? '1 person' : people + ' people');
+  setText('val-lux', valueOrDash(lux, 1));
+  setBar('bar-lux', lux === null ? 0 : (lux / 500) * 100);
+
+  if (!occupancy.lastUpdated) {
+    setTag('badge-occupancy', 'WAIT', '');
+  } else if (!occupied) {
+    setTag('badge-occupancy', 'VACANT', 'normal');
+  } else if (lux !== null && lux < 80) {
+    setTag('badge-occupancy', 'DARK', 'warning');
+  } else {
+    setTag('badge-occupancy', 'PRESENT', 'normal');
+  }
+
+  // Energy ----------------------------------------------------------------
+  const power = isFiniteNumber(energy.power_kw) ? energy.power_kw : null;
+  const voltage = isFiniteNumber(energy.voltage) ? energy.voltage : null;
+  const energyToday = isFiniteNumber(energy.energy_today_kwh) ? energy.energy_today_kwh : null;
+  setText('val-power', valueOrDash(power, 2));
+  setText('val-voltage', valueOrDash(voltage, 1));
+  setText('val-energy-today', valueOrDash(energyToday, 2));
+  setBar('bar-power', power === null ? 0 : (power / 6) * 100);
+
+  if (!energy.lastUpdated) {
+    setTag('badge-energy', 'WAIT', '');
+  } else if (power !== null && power > 4.0) {
+    setTag('badge-energy', 'PEAK', 'danger');
+  } else if (power !== null && power > 3.2) {
+    setTag('badge-energy', 'HIGH', 'warning');
+  } else {
+    setTag('badge-energy', 'NORMAL', 'normal');
   }
 }
 
-function setBarWidth(id, percent) {
-  const bar = byId(id);
-  if (bar) bar.style.width = clamp(percent, 0, 100).toFixed(1) + '%';
+function renderFreshness() {
+  const map = {
+    climate: 'fresh-climate',
+    air: 'fresh-air',
+    vision: 'fresh-vision',
+    occupancy: 'fresh-occupancy',
+    energy: 'fresh-energy',
+  };
+  const replaySample = twinState.replay.active ? currentReplaySample() : null;
+  for (const [sensorKey, elementId] of Object.entries(map)) {
+    const sensor = twinState.sensors[sensorKey] || {};
+    const element = byId(elementId);
+    if (!element) continue;
+    if (twinState.replay.active) {
+      const stamp = replaySample ? formatClock(replaySample.timestamp) : '--:--:--';
+      element.textContent = (twinState.replay.mode === 'lab' ? 'LAB / ' : 'RECORDED / ') + stamp;
+      element.classList.add('online');
+      element.classList.remove('stale');
+      continue;
+    }
+    const age = formatAge(sensor.lastUpdated);
+    element.textContent = formatFreshness(sensor.lastUpdated);
+    element.classList.toggle('online', !age.stale && age.ageSeconds !== null && twinState.connected);
+    element.classList.toggle('stale', (age.stale || !twinState.connected) && age.ageSeconds !== null);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Policy & actuator rendering
+// ---------------------------------------------------------------------------
+const POLICY_VIEW = {
+  fire_safety: {
+    actuator: 'alarm',
+    state: 'state-alarm',
+    detail: 'trigger-alarm-source',
+    label: 'policy-label-fire_safety',
+    toggle: 'toggle-policy-fire_safety',
+  },
+  climate_comfort: {
+    actuator: 'hvac',
+    state: 'state-hvac',
+    detail: 'mode-hvac',
+    label: 'policy-label-climate_comfort',
+    toggle: 'toggle-policy-climate_comfort',
+  },
+  air_quality: {
+    actuator: 'ventilation',
+    state: 'state-ventilation',
+    detail: 'mode-ventilation',
+    label: 'policy-label-air_quality',
+    toggle: 'toggle-policy-air_quality',
+  },
+  occupancy_lighting: {
+    actuator: 'lighting',
+    state: 'state-lighting',
+    detail: 'mode-lighting',
+    label: 'policy-label-occupancy_lighting',
+    toggle: 'toggle-policy-occupancy_lighting',
+  },
+  peak_demand: {
+    actuator: 'energy_alert',
+    state: 'state-energy-alert',
+    detail: 'mode-energy-alert',
+    label: 'policy-label-peak_demand',
+    toggle: 'toggle-policy-peak_demand',
+  },
+};
+
+function actuatorIsOn(name) {
+  const actuator = twinState.actuators[name];
+  return Boolean(actuator && actuator.status === 'ON');
+}
+
+function renderPolicies() {
+  for (const [policyId, view] of Object.entries(POLICY_VIEW)) {
+    const policy = twinState.policies[policyId] || {};
+    const actuator = twinState.actuators[view.actuator] || {};
+    const active = actuator.status === 'ON';
+    const card = document.querySelector('[data-policy="' + policyId + '"]');
+    const state = byId(view.state);
+    const label = byId(view.label);
+    const toggle = byId(view.toggle);
+
+    if (state) {
+      state.textContent = active ? 'ON' : 'OFF';
+      state.classList.toggle('on', active);
+    }
+    if (card) {
+      card.classList.toggle('active', active);
+      card.classList.toggle('disarmed', policy.enabled === false);
+    }
+    if (label) {
+      label.textContent = policy.enabled === false ? 'DISARMED' : 'ARMED';
+      label.classList.toggle('off', policy.enabled === false);
+    }
+    if (toggle) toggle.checked = policy.enabled !== false;
+  }
+
+  setText('state-alarm', actuatorIsOn('alarm') ? 'ON' : 'OFF');
+  setText('state-hvac', actuatorIsOn('hvac') ? 'ON' : 'OFF');
+  setText('state-ventilation', actuatorIsOn('ventilation') ? 'ON' : 'OFF');
+  setText('state-lighting', actuatorIsOn('lighting') ? 'ON' : 'OFF');
+  setText('state-energy-alert', actuatorIsOn('energy_alert') ? 'ON' : 'OFF');
+
+  const alarm = twinState.actuators.alarm || {};
+  const hvac = twinState.actuators.hvac || {};
+  const vent = twinState.actuators.ventilation || {};
+  const light = twinState.actuators.lighting || {};
+  const energy = twinState.actuators.energy_alert || {};
+
+  setText('trigger-alarm-source', alarm.trigger || 'Awaiting telemetry');
+  setText('mode-hvac', hvac.status === 'ON' ? 'Cooling / dehumidifying' : 'Standby');
+  setText('mode-ventilation', vent.status === 'ON' ? 'Fresh air' : 'Closed');
+  setText('mode-lighting', light.status === 'ON' ? 'Occupancy' : 'Ambient');
+  setText('mode-energy-alert', energy.status === 'ON' ? 'Peak advisory' : 'Normal');
+
+  const switchValues = {
+    fire_safety: twinState.policies.fire_safety,
+    climate_comfort: twinState.policies.climate_comfort,
+    air_quality: twinState.policies.air_quality,
+    occupancy_lighting: twinState.policies.occupancy_lighting,
+    peak_demand: twinState.policies.peak_demand,
+  };
+  for (const [policyId, policy] of Object.entries(switchValues)) {
+    const toggle = byId('toggle-policy-' + policyId);
+    if (toggle && policy) toggle.checked = policy.enabled !== false;
+  }
 }
 
 function renderActuators() {
-  const alarm = twinState.actuators.alarm || { status: 'OFF' };
-  const hvac = twinState.actuators.hvac || { status: 'OFF' };
-  const isAlarmOn = alarm.status === 'ON';
-  const isHvacOn = hvac.status === 'ON';
+  const alarmOn = actuatorIsOn('alarm');
+  const hvacOn = actuatorIsOn('hvac');
+  const ventOn = actuatorIsOn('ventilation');
+  const lightOn = actuatorIsOn('lighting');
+  const energyOn = actuatorIsOn('energy_alert');
 
-  const alarmBadge = byId('state-alarm');
-  const alarmText = byId('text-alarm');
-  const alarmSource = byId('trigger-alarm-source');
-  const emergencyBanner = byId('emergency-banner');
-  const emergencyText = byId('emergency-banner-text');
+  const banner = byId('emergency-banner');
+  if (banner) banner.classList.toggle('hidden', !alarmOn);
+  if (alarmOn) setText('emergency-banner-text', 'FIRE EMERGENCY / ' + (twinState.actuators.alarm.trigger || 'ALARM ACTIVE'));
 
-  if (alarmBadge) alarmBadge.className = 'actuator-badge ' + (isAlarmOn ? 'on emergency' : 'off');
-  if (alarmText) alarmText.textContent = isAlarmOn ? 'ALARM: ACTIVE' : 'ALARM: OFF';
-  if (alarmSource) alarmSource.textContent = alarm.trigger || (isAlarmOn ? 'Hazard detected' : 'Normal conditions');
-  if (emergencyBanner) emergencyBanner.classList.toggle('hidden', !isAlarmOn);
-  if (emergencyText) emergencyText.textContent = 'FIRE EMERGENCY - ' + (alarm.trigger || 'ALARM ACTIVE');
-
-  const hvacBadge = byId('state-hvac');
-  const hvacText = byId('text-hvac');
-  const hvacMode = byId('mode-hvac');
-  if (hvacBadge) hvacBadge.className = 'actuator-badge ' + (isHvacOn ? 'on hvac-active' : 'off');
-  if (hvacText) hvacText.textContent = isHvacOn ? 'HVAC: COOLING' : 'HVAC: IDLE';
-  if (hvacMode) {
-    if (!isHvacOn) hvacMode.textContent = 'Standby';
-    else if (hvac.mode === 'COOLING_AND_DEHUMIDIFYING') hvacMode.textContent = 'Cooling + Dehumidifying';
-    else hvacMode.textContent = hvac.mode || 'Cooling';
-  }
-
-  const sceneEffect = byId('scene-effect-overlay');
-  if (sceneEffect) {
-    sceneEffect.classList.toggle('alarm', isAlarmOn);
-    sceneEffect.classList.toggle('hvac', !isAlarmOn && isHvacOn);
+  const effect = byId('scene-effect-overlay');
+  if (effect) {
+    effect.classList.toggle('alarm', alarmOn);
+    effect.classList.toggle('hvac', hvacOn && !alarmOn);
   }
 
   const reaction = byId('twin-reaction-alert');
   const reactionText = byId('twin-reaction-text');
-  if (reaction && reactionText) {
-    if (isAlarmOn) {
-      reaction.classList.remove('hidden');
-      reaction.classList.remove('hvac-reaction');
-      reactionText.textContent = 'FIRE REACTION // WALLS PULSING RED';
-    } else if (isHvacOn) {
-      reaction.classList.remove('hidden');
-      reaction.classList.add('hvac-reaction');
-      reactionText.textContent = 'HVAC REACTION // CYAN OUTLINE + FAN';
-    } else {
-      reaction.classList.add('hidden');
-      reaction.classList.remove('hvac-reaction');
-    }
+  if (!reaction || !reactionText) return;
+
+  const reactions = [];
+  if (alarmOn) reactions.push({ tone: 'fire', text: 'FIRE / WALLS PULSING RED' });
+  if (hvacOn) reactions.push({ tone: 'hvac', text: 'HVAC / CYAN OUTLINE + FAN' });
+  if (ventOn) reactions.push({ tone: 'vent', text: 'VENT / ROOF TURBINE ACTIVE' });
+  if (lightOn) reactions.push({ tone: 'lighting', text: 'LIGHTS / WARM GLAZING' });
+  if (energyOn) reactions.push({ tone: 'energy', text: 'PEAK / DEMAND ADVISORY' });
+
+  reaction.classList.remove('fire', 'hvac', 'vent', 'lighting', 'energy');
+  if (reactions.length === 0) {
+    reaction.classList.add('hidden');
+  } else {
+    reaction.classList.remove('hidden');
+    reaction.classList.add(reactions[0].tone);
+    const additional = reactions.length > 1 ? '  +' + (reactions.length - 1) : '';
+    reactionText.textContent = reactions[0].text + additional;
+    reaction.title = reactions.map((item) => item.text).join(' / ');
   }
-}
-
-function renderPolicies() {
-  ['fire_safety', 'climate_comfort'].forEach((policyId) => {
-    const policy = twinState.policies[policyId];
-    if (!policy) return;
-
-    const checkbox = byId('toggle-policy-' + policyId);
-    const label = byId('policy-label-' + policyId);
-    if (checkbox) checkbox.checked = policy.enabled;
-    if (label) {
-      label.textContent = policy.enabled ? 'ARMED' : 'DISARMED';
-      label.classList.toggle('off', !policy.enabled);
-    }
-  });
 }
 
 function renderSimulationHud() {
@@ -1221,268 +1401,73 @@ function renderSimulationHud() {
   const hud = byId('simulation-hud');
   if (!hud) return;
 
-  const scenario = simulation.scenario || 'nominal';
-  const active = simulation.active === true;
+  const active = simulation.active === true && !twinState.replay.active;
   hud.classList.toggle('hidden', !active);
   hud.classList.remove('tone-critical', 'tone-warning');
-  if (active) {
-    const definition = twinState.scenarios.find((item) => item.id === scenario);
-    const tone = definition ? definition.tone : 'warning';
-    if (tone === 'critical' || tone === 'warning') hud.classList.add('tone-' + tone);
-
-    setText('simulation-icon', definition ? definition.icon : 'SIM');
-    setText('simulation-label', simulation.label || scenario);
-    hud.title = simulation.description || '';
-
-    const remainingToExpiry = simulation.expiresAt
-      ? Math.max(0, Math.ceil((Date.parse(simulation.expiresAt) - Date.now()) / 1000))
-      : Number(simulation.remainingSeconds || 0);
-    const remaining = Number.isFinite(remainingToExpiry) ? remainingToExpiry : 0;
-    setText('sim-countdown', String(remaining));
-
-    const duration = Number(simulation.durationSeconds || 0);
-    const percent = duration > 0 ? clamp((remaining / duration) * 100, 0, 100) : 0;
-    const progress = byId('sim-progress-fill');
-    if (progress) progress.style.width = percent.toFixed(1) + '%';
-  }
-
-  document.querySelectorAll('[data-scenario]').forEach((button) => {
-    const isActive = active && button.getAttribute('data-scenario') === scenario;
-    button.classList.toggle('scenario-active', isActive);
-    button.setAttribute('aria-pressed', isActive ? 'true' : 'false');
-  });
-}
-
-function renderFreshness() {
-  renderSensorFreshness('climate', 'fresh-climate');
-  renderSensorFreshness('air', 'fresh-air');
-  renderSensorFreshness('vision', 'fresh-vision');
-}
-
-function renderSensorFreshness(sensorKey, elementId) {
-  const sensor = twinState.sensors[sensorKey] || {};
-  const element = byId(elementId);
-  if (!element) return;
-  const age = formatAge(sensor.lastUpdated);
-  const stale = age.stale || !twinState.connected;
-  element.textContent = formatFreshness(sensor.lastUpdated, stale);
-  element.classList.toggle('online', !stale && age.ageSeconds !== null);
-  element.classList.toggle('stale', stale && age.ageSeconds !== null);
-
-  const badge = byId(sensorKey === 'vision' ? 'badge-vision' : 'badge-' + sensorKey);
-  if (badge && stale && age.ageSeconds !== null && sensor.lastUpdated) {
-    badge.textContent = 'STALE';
-    badge.className = 'mini-status warning';
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Event log & toasts
-// ---------------------------------------------------------------------------
-function eventClass(event) {
-  if (event.severity === 'critical') return 'critical';
-  if (event.category === 'FIRE_POLICY') return 'alarm';
-  if (event.category === 'HVAC_POLICY') return 'hvac';
-  if (event.category === 'SIMULATION') return 'simulation';
-  if (event.category === 'POLICY_CONTROL') return 'policy';
-  if (event.severity === 'success') return 'success';
-  if (event.category === 'SYSTEM') return 'system';
-  return 'info';
-}
-
-function formatEventTime(event) {
-  if (event.timestamp) {
-    const date = new Date(event.timestamp);
-    if (!Number.isNaN(date.getTime())) {
-      return date.toLocaleTimeString('en-GB', { hour12: false });
-    }
-  }
-  return new Date().toLocaleTimeString('en-GB', { hour12: false });
-}
-
-function appendLogEntry(event, skipTrim) {
-  const container = byId('event-log-container');
-  if (!container) return;
-
-  const row = document.createElement('div');
-  row.className = 'log-entry ' + eventClass(event);
-
-  const time = document.createElement('span');
-  time.className = 'log-time';
-  time.textContent = '[' + formatEventTime(event) + ']';
-
-  const message = document.createElement('span');
-  message.className = 'log-msg';
-  message.textContent = event.message || '';
-
-  row.appendChild(time);
-  row.appendChild(message);
-  container.prepend(row);
-
-  eventCount = Math.max(eventCount + 1, container.children.length);
-  setText('log-count', eventCount + ' events');
-
-  if (!skipTrim) {
-    while (container.children.length > 60) {
-      container.removeChild(container.lastChild);
-    }
-  }
-}
-
-function renderHistory(history) {
-  const container = byId('event-log-container');
-  if (!container) return;
-  container.innerHTML = '';
-  eventCount = 0;
-
-  const events = Array.isArray(history) ? history : [];
-  events.slice().reverse().forEach((event) => appendLogEntry(event, true));
-  while (container.children.length > 60) container.removeChild(container.lastChild);
-  setText('log-count', events.length + ' events');
-}
-
-function addToast(message, type) {
-  const container = byId('toast-container');
-  if (!container || !message) return;
-
-  const toast = document.createElement('div');
-  toast.className = 'toast ' + (type || '');
-  toast.textContent = message;
-  container.appendChild(toast);
-
-  setTimeout(() => {
-    toast.classList.add('fade-out');
-    setTimeout(() => toast.remove(), 250);
-  }, 3800);
-}
-
-// ---------------------------------------------------------------------------
-// Command controls
-// ---------------------------------------------------------------------------
-function sendCommand(payload) {
-  if (!ws || ws.readyState !== WebSocket.OPEN) {
-    addToast('The twin gateway is not connected yet.', 'error');
-    return false;
-  }
-  ws.send(JSON.stringify(payload));
-  return true;
-}
-
-function startScenario(scenarioId) {
-  const duration = Number(twinState.selectedDuration) || 45;
-  if (!sendCommand({ action: 'START_SCENARIO', scenario: scenarioId, durationSeconds: duration, actor: 'web-ui' })) {
+  if (!active) {
+    document.querySelectorAll('[data-scenario]').forEach((button) => button.classList.remove('active'));
     return;
   }
-  const button = document.querySelector('[data-scenario="' + scenarioId + '"]');
-  if (button) button.classList.add('busy');
-  setTimeout(() => {
-    const currentButton = document.querySelector('[data-scenario="' + scenarioId + '"]');
-    if (currentButton) currentButton.classList.remove('busy');
-  }, 800);
-}
 
-function stopScenario() {
-  sendCommand({ action: 'STOP_SIMULATION', actor: 'web-ui' });
-}
-
-function setPolicy(policyId, enabled) {
-  if (!sendCommand({ action: 'SET_POLICY_ENABLED', policyId, enabled, actor: 'web-ui' })) {
-    const policy = twinState.policies[policyId];
-    const checkbox = byId('toggle-policy-' + policyId);
-    if (policy && checkbox) checkbox.checked = policy.enabled;
+  const definition = twinState.scenarios.find((item) => item.id === simulation.scenario);
+  if (definition) {
+    if (definition.tone === 'critical' || definition.tone === 'warning') hud.classList.add('tone-' + definition.tone);
+    setText('simulation-icon', definition.icon || 'SIM');
   }
-}
+  setText('simulation-label', simulation.label || simulation.scenario || 'Scenario');
+  hud.title = simulation.description || '';
 
-function setupUserControls() {
+  const remaining = simulation.expiresAt
+    ? Math.max(0, Math.ceil((Date.parse(simulation.expiresAt) - Date.now()) / 1000))
+    : Number(simulation.remainingSeconds || 0);
+  setText('sim-countdown', String(Number.isFinite(remaining) ? remaining : 0));
+  const duration = Number(simulation.durationSeconds || 0);
+  const progress = byId('sim-progress-fill');
+  if (progress) progress.style.width = (duration > 0 ? clamp((remaining / duration) * 100, 0, 100) : 0) + '%';
+
   document.querySelectorAll('[data-scenario]').forEach((button) => {
-    button.addEventListener('click', () => {
-      startScenario(button.getAttribute('data-scenario'));
-    });
+    const isActive = button.getAttribute('data-scenario') === simulation.scenario;
+    button.classList.toggle('active', isActive);
   });
-
-  const resetButton = byId('btn-reset');
-  if (resetButton) resetButton.addEventListener('click', stopScenario);
-
-  const stopButton = byId('btn-stop-sim');
-  if (stopButton) stopButton.addEventListener('click', stopScenario);
-
-  const durationSelect = byId('sim-duration');
-  if (durationSelect) {
-    durationSelect.addEventListener('change', () => {
-      twinState.selectedDuration = Number(durationSelect.value) || 45;
-    });
-  }
-
-  const fireToggle = byId('toggle-policy-fire_safety');
-  if (fireToggle) {
-    fireToggle.addEventListener('change', () => setPolicy('fire_safety', fireToggle.checked));
-  }
-
-  const climateToggle = byId('toggle-policy-climate_comfort');
-  if (climateToggle) {
-    climateToggle.addEventListener('change', () => setPolicy('climate_comfort', climateToggle.checked));
-  }
-
-  const cameraButtons = {
-    'btn-cam-iso': 'iso',
-    'btn-cam-front': 'front',
-    'btn-cam-top': 'top',
-    'btn-cam-hvac': 'hvac',
-  };
-
-  Object.entries(cameraButtons).forEach(([buttonId, presetKey]) => {
-    const button = byId(buttonId);
-    if (!button) return;
-
-    button.addEventListener('click', () => {
-      document.querySelectorAll('.cam-btn').forEach((item) => item.classList.remove('active'));
-      button.classList.add('active');
-      const preset = CAMERA_PRESETS[presetKey];
-      if (preset && camera && controls) {
-        camera.position.set(...preset.pos);
-        controls.target.set(...preset.target);
-        controls.update();
-      }
-    });
-  });
-
-  window.addEventListener('keydown', (event) => {
-    if (event.target && ['INPUT', 'SELECT', 'TEXTAREA'].includes(event.target.tagName)) return;
-    if (event.key === '1') startScenario('fire');
-    if (event.key === '2') startScenario('smoke');
-    if (event.key === '3') startScenario('heatwave');
-    if (event.key === '0' || event.key === 'Escape') stopScenario();
-  });
-}
-
-function updateClock() {
-  const clockElement = byId('clock-display');
-  if (!clockElement) return;
-  clockElement.textContent = new Date().toLocaleTimeString('en-GB', { hour12: false });
-}
-
-function updateLiveIndicators() {
-  renderFreshness();
-  renderSimulationHud();
-  updateClock();
 }
 
 // ---------------------------------------------------------------------------
-// Boot
+// Recording & replay
 // ---------------------------------------------------------------------------
-window.addEventListener('DOMContentLoaded', () => {
-  setupUserControls();
-  updateClock();
-  setInterval(updateLiveIndicators, 1000);
-
-  try {
-    initThreeScene();
-  } catch (err) {
-    console.error('[3D] Initialization failed:', err);
-    const fallback = byId('webgl-fallback');
-    if (fallback) fallback.classList.remove('hidden');
-    addToast('3D view unavailable; telemetry remains live.', 'error');
+function addRecordingSample(sample, count) {
+  if (!sample) return;
+  const existingIndex = twinState.recording.samples.findIndex((item) => item.id === sample.id);
+  if (existingIndex >= 0) {
+    twinState.recording.samples[existingIndex] = sample;
+  } else {
+    twinState.recording.samples.unshift(sample);
   }
+  twinState.recording.samples = twinState.recording.samples.slice(0, 360);
+  setText('recording-count', (count || twinState.recording.samples.length) + ' samples');
+  renderRecordingTable();
+}
 
-  connectWebSocket();
-});
+function fetchRecording() {
+  fetch(API_BASE + '/api/recording?limit=360')
+    .then((response) => {
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      return response.json();
+    })
+    .then((payload) => {
+      if (!payload.ok) throw new Error(payload.error || 'Recorder error');
+      twinState.recording.samples = Array.isArray(payload.samples) ? payload.samples : [];
+      setText('recording-count', payload.count + ' samples');
+      setText('recording-status', 'REC');
+      renderRecordingTable();
+      if (!twinState.replay.active) updateReplayReadout(null);
+    })
+    .catch((err) => {
+      setText('recording-status', 'OFFLINE');
+      console.warn('[RECORDER] Could not fetch recording:', err.message);
+    });
+}
+
+function sampleValue(sample, group, key, digits) {
+  const value = sample && sample.sensors && sample.sensors[group] ? sample.sensors[group][key] : null;
+  return valueOrDash(value, digits);
+}

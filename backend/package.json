@@ -1,7 +1,7 @@
 {
   "name": "smart-home-digital-twin-backend",
-  "version": "1.0.0",
-  "description": "Node.js Policy Engine & WebSocket Gateway for Smart Home Digital Twin",
+  "version": "2.1.0",
+  "description": "Policy engine, scenario orchestrator, telemetry recorder and WebSocket gateway for the simulated residential digital twin",
   "main": "server.js",
   "scripts": {
     "start": "node server.js"

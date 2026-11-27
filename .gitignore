@@ -16,3 +16,6 @@ npm-debug.log*
 
 # Local artifacts
 *.log
+
+# Local recorder data
+backend/data/
