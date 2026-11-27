@@ -1,0 +1,16 @@
+{
+  "name": "smart-home-digital-twin-backend",
+  "version": "1.0.0",
+  "description": "Node.js Policy Engine & WebSocket Gateway for Smart Home Digital Twin",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "mqtt": "^5.10.1",
+    "ws": "^8.18.0"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

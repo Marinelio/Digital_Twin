@@ -1,0 +1,127 @@
+services:
+  # =====================================================================
+  # 1. Central MQTT message broker (Eclipse Mosquitto)
+  # =====================================================================
+  mqtt-broker:
+    image: eclipse-mosquitto:2.0
+    container_name: mqtt-broker
+    restart: unless-stopped
+    ports:
+      - "1883:1883"   # Standard MQTT TCP
+      - "9001:9001"   # MQTT over WebSockets (optional browser clients)
+    volumes:
+      - ./config/mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - mosquitto-data:/mosquitto/data
+    networks:
+      - digital-twin-net
+
+  # =====================================================================
+  # 2. Virtual climate sensor (temperature + relative humidity)
+  # =====================================================================
+  sensor-climate:
+    build:
+      context: ./sensors
+      dockerfile: Dockerfile
+    container_name: sensor-climate
+    restart: unless-stopped
+    command: ["python", "climate.py"]
+    environment:
+      - MQTT_BROKER=mqtt-broker
+      - MQTT_PORT=1883
+      - MQTT_TOPIC=home/sensors/climate
+      - SIMULATION_TOPIC=home/simulation/control
+      - PUBLISH_INTERVAL=3.0
+    depends_on:
+      - mqtt-broker
+    networks:
+      - digital-twin-net
+
+  # =====================================================================
+  # 3. Virtual air-quality sensor (smoke + barometric pressure)
+  # =====================================================================
+  sensor-air:
+    build:
+      context: ./sensors
+      dockerfile: Dockerfile
+    container_name: sensor-air
+    restart: unless-stopped
+    command: ["python", "air_quality.py"]
+    environment:
+      - MQTT_BROKER=mqtt-broker
+      - MQTT_PORT=1883
+      - MQTT_TOPIC=home/sensors/air
+      - SIMULATION_TOPIC=home/simulation/control
+      - PUBLISH_INTERVAL=3.0
+    depends_on:
+      - mqtt-broker
+    networks:
+      - digital-twin-net
+
+  # =====================================================================
+  # 4. Simulated edge AI camera (YOLO-style fire metadata)
+  # =====================================================================
+  dummy-ai-camera:
+    build:
+      context: ./sensors
+      dockerfile: Dockerfile
+    container_name: dummy-ai-camera
+    restart: unless-stopped
+    command: ["python", "dummy_camera.py"]
+    environment:
+      - MQTT_BROKER=mqtt-broker
+      - MQTT_PORT=1883
+      - MQTT_TOPIC=home/sensors/vision/yolo
+      - SIMULATION_TOPIC=home/simulation/control
+      - PUBLISH_INTERVAL=2.0
+      - MODEL_NAME=firenet-tiny-v1
+      - STREAM_ID=CAM-01/LIVING-ROOM
+    depends_on:
+      - mqtt-broker
+    networks:
+      - digital-twin-net
+
+  # =====================================================================
+  # 5. Policy engine, simulation orchestrator and WebSocket/HTTP gateway
+  # =====================================================================
+  backend-engine:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: backend-engine
+    restart: unless-stopped
+    ports:
+      - "8080:8080"   # REST API + WebSocket
+    environment:
+      - MQTT_BROKER=mqtt-broker
+      - MQTT_PORT=1883
+      - WS_PORT=8080
+      - SIMULATION_TOPIC=home/simulation/control
+      - SENSOR_STALE_MS=12000
+      - MAX_SIMULATION_SECONDS=300
+    depends_on:
+      - mqtt-broker
+    networks:
+      - digital-twin-net
+
+  # =====================================================================
+  # 6. 3D digital twin frontend (Nginx + Three.js)
+  # =====================================================================
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: frontend
+    restart: unless-stopped
+    ports:
+      - "3000:80"     # Web application
+    depends_on:
+      - backend-engine
+    networks:
+      - digital-twin-net
+
+networks:
+  digital-twin-net:
+    driver: bridge
+
+volumes:
+  mosquitto-data:
