@@ -102,6 +102,7 @@ DT/
 │   ├── main.js             # 3D scene, WS, core render, recorder ingest
 │   ├── replay.js           # recording table + replay
 │   ├── lab.js              # policy lab + event log + toasts
+│   ├── health.js           # sensor fault badges + DEGRADED policy markers
 │   ├── controls.js         # controls, command dispatch, live indicators
 │   ├── boot.js             # boot only
 │   └── vendor/
@@ -115,7 +116,7 @@ splits UI modules deliberately. Keep new logic in a focused file and load it
 before <code>boot.js</code>.
 
 Script order in <code>index.html</code>:
-three, OrbitControls, main, replay, lab, controls, boot.
+three, OrbitControls, main, replay, lab, health, controls, boot.
 
 ---
 
@@ -157,13 +158,20 @@ Retained QoS 1 <code>home/simulation/control</code>:
   "started_at": "2026-11-27T22:19:37.000Z",
   "expires_at": "2026-11-27T22:20:07.000Z",
   "request_id": "uuid",
+  "fault": null,
   "source": "backend-engine",
   "issued_at": "2026-11-27T22:19:37.000Z"
 }
 ~~~
 
 Allowed scenarios: <code>nominal</code>, <code>fire</code>, <code>smoke</code>,
-<code>heatwave</code>, <code>evening</code>.
+<code>heatwave</code>, <code>evening</code>, <code>sensor_fault</code>.
+
+For <code>sensor_fault</code>, <code>fault</code> is
+<code>{"sensor": "climate|air|vision|occupancy|energy", "mode": "spike|stuck|dropout"}</code>
+(default air / spike); every other scenario sends <code>null</code>. Only the
+named sensor applies the fault, in <code>ScenarioRuntime.apply_fault()</code>,
+after computing its normal reading; the others behave as nominal.
 
 ### Actuators
 
@@ -198,6 +206,29 @@ mode.
 
 Do not evaluate policies in the browser. The browser only renders decisions from
 the backend.
+
+### Sensor health (data quality)
+
+Every incoming frame passes <code>assessSensorFrame()</code> before policies run;
+<code>checkSensorStaleness()</code> polls once a second for silence.
+
+| Status | Rule |
+| :--- | :--- |
+| NO_DATA | No frame yet since backend start (not a fault) |
+| OK | Plausible and not frozen |
+| IMPLAUSIBLE | A field outside <code>PLAUSIBLE_RANGES</code> |
+| STUCK | All <code>STUCK_FIELDS</code> identical for <code>STUCK_FRAMES</code> (8) frames; vision is exempt |
+| STALE | No frame for <code>SENSOR_STALE_MS</code> |
+
+- <code>evaluatePolicies()</code> reads a sensor only when its status is OK;
+  otherwise its values are null.
+- <code>POLICY_INPUTS</code> maps policies to sensors; a policy with an unhealthy
+  input gets <code>degraded: [sensorKey]</code>.
+- **Fail-safe hold** (<code>applyFaultHold()</code>): a degraded policy may turn
+  ON from healthy inputs but never turns OFF; the actuator keeps a
+  <code>HOLD - …</code> trigger/reason and the event log shows HELD / RESUMED.
+- State and recorded samples carry <code>sensors[key].health = {status, reason, since}</code>.
+- Raw values are kept in state for display; the UI must label them as faulty.
 
 ---
 
@@ -281,7 +312,7 @@ docker compose up --build -d
 python3 tests/smoke_test.py
 ~~~
 
-Expected: <code>== Result: 32 passed, 0 failed ==</code>.
+Expected: <code>== Result: 48 passed, 0 failed ==</code>.
 
 Tests cover:
 
@@ -289,12 +320,13 @@ Tests cover:
 - dry-run with all five policy decisions;
 - heatwave HVAC + arm/disarm;
 - evening lighting + peak advisory + arm/disarm;
-- fire alarm + ventilation + hysteresis clear.
+- fire alarm + ventilation + hysteresis clear;
+- sensor faults: spike / dropout / stuck detection, recovery and alarm hold.
 
 Before finishing:
 
 - [ ] <code>docker compose up --build -d</code> succeeds.
-- [ ] <code>python3 tests/smoke_test.py</code> passes 32/32.
+- [ ] <code>python3 tests/smoke_test.py</code> passes 48/48.
 - [ ] <code>node --check</code> passes for backend and all frontend JS files.
 - [ ] <code>python3 -m py_compile sensors/*.py tests/smoke_test.py</code> passes.
 - [ ] New frontend JS files are readable by Nginx (mode 0644).

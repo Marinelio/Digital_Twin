@@ -69,6 +69,84 @@ def stop(base_url):
     request_json(base_url, "/api/simulations/stop", "POST", {"actor": "smoke-test"})
 
 
+def health(s, sensor):
+    return (s["sensors"][sensor].get("health") or {}).get("status")
+
+
+def start_fault(base_url, sensor, mode, duration=60):
+    return request_json(
+        base_url,
+        "/api/simulations",
+        "POST",
+        {"scenario": "sensor_fault", "durationSeconds": duration, "fault": {"sensor": sensor, "mode": mode}},
+    )
+
+
+def run_sensor_fault_tests(base_url):
+    print("\n-- Sensor fault scenarios --")
+    wait_for(
+        base_url,
+        "all sensors report healthy data before fault injection",
+        lambda s: all(health(s, key) == "OK" for key in ("climate", "air", "vision", "occupancy", "energy")),
+        timeout=15,
+    )
+
+    try:
+        start_fault(base_url, "air", "melting")
+        check(False, "unknown fault mode rejected")
+    except urllib.error.HTTPError as err:
+        check(err.code == 400, "unknown fault mode rejected", "HTTP " + str(err.code))
+
+    # Spike: impossible smoke values must not trip the fire alarm.
+    response = start_fault(base_url, "air", "spike", 30)
+    check(response.get("ok") is True, "air spike fault accepted")
+    spike = wait_for(base_url, "air spike is detected as IMPLAUSIBLE", lambda s: health(s, "air") == "IMPLAUSIBLE", timeout=10)
+    check("air" in spike["policies"]["fire_safety"].get("degraded", []), "fire policy is marked degraded by the air fault")
+    alarm_stayed_off = True
+    for _ in range(6):
+        if state(base_url)["actuators"]["alarm"]["status"] != "OFF":
+            alarm_stayed_off = False
+        time.sleep(1)
+    check(alarm_stayed_off, "impossible smoke readings do not trip the fire alarm")
+    stop(base_url)
+    wait_for(base_url, "air sensor recovers to OK after the fault ends", lambda s: health(s, "air") == "OK", timeout=10)
+
+    # Dropout: a silent sensor becomes STALE.
+    start_fault(base_url, "energy", "dropout", 40)
+    wait_for(base_url, "energy dropout is detected as STALE", lambda s: health(s, "energy") == "STALE", timeout=20)
+    stop(base_url)
+    wait_for(base_url, "energy sensor recovers after dropout", lambda s: health(s, "energy") == "OK", timeout=10)
+
+    # Stuck: frozen readings are detected.
+    start_fault(base_url, "climate", "stuck", 60)
+    wait_for(base_url, "frozen climate readings are detected as STUCK", lambda s: health(s, "climate") == "STUCK", timeout=40)
+    stop(base_url)
+    wait_for(base_url, "climate sensor recovers once readings move again", lambda s: health(s, "climate") == "OK", timeout=12)
+
+    # Fail-safe hold: an active alarm is not cleared because its sensor died.
+    request_json(base_url, "/api/simulations", "POST", {"scenario": "fire", "durationSeconds": 30})
+    # Wait for smoke itself to be critical, so only the smoke reading keeps the
+    # alarm on once the camera stops seeing flames.
+    wait_for(
+        base_url,
+        "fire alarm is on and smoke is critical before the air sensor fails",
+        lambda s: s["actuators"]["alarm"]["status"] == "ON" and (s["sensors"]["air"]["smoke_level"] or 0) > 110,
+        timeout=30,
+    )
+    start_fault(base_url, "air", "dropout", 40)
+    wait_for(base_url, "air sensor goes STALE during the alarm", lambda s: health(s, "air") == "STALE", timeout=20)
+    held = state(base_url)
+    check(held["actuators"]["alarm"]["status"] == "ON", "alarm is held ON while its smoke sensor is unhealthy")
+    check("HOLD" in (held["actuators"]["alarm"].get("trigger") or ""), "held alarm explains why it is held")
+    stop(base_url)
+    wait_for(
+        base_url,
+        "alarm clears normally once the air sensor is healthy and smoke is low",
+        lambda s: health(s, "air") == "OK" and s["actuators"]["alarm"]["status"] == "OFF",
+        timeout=40,
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description="Digital twin end-to-end smoke test")
     parser.add_argument("--base-url", default="http://localhost:8080")
@@ -83,7 +161,10 @@ def main():
 
         catalogue = request_json(base_url, "/api/scenarios")
         scenario_ids = {scenario["id"] for scenario in catalogue["scenarios"]}
-        check({"nominal", "fire", "smoke", "heatwave", "evening"} <= scenario_ids, "scenario catalogue is complete")
+        check(
+            {"nominal", "fire", "smoke", "heatwave", "evening", "sensor_fault"} <= scenario_ids,
+            "scenario catalogue is complete",
+        )
         policies = request_json(base_url, "/api/policies")["policies"]
         check(len(policies) == 5, "five policies are registered", str(len(policies)))
 
@@ -221,6 +302,8 @@ def main():
             lambda s: not s["simulation"]["active"] and s["actuators"]["alarm"]["status"] == "OFF",
             timeout=25,
         )
+
+        run_sensor_fault_tests(base_url)
 
         print("\n== Result: " + str(PASS) + " passed, " + str(FAIL) + " failed ==")
         return 0 if FAIL == 0 else 1

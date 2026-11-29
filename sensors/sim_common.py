@@ -31,7 +31,34 @@ import paho.mqtt.client as mqtt
 LOGGER = logging.getLogger("sensor-runtime")
 
 SIMULATION_TOPIC = os.getenv("SIMULATION_TOPIC", "home/simulation/control")
-KNOWN_SCENARIOS = {"nominal", "heatwave", "fire", "smoke", "evening"}
+KNOWN_SCENARIOS = {"nominal", "heatwave", "fire", "smoke", "evening", "sensor_fault"}
+
+# ---------------------------------------------------------------------------
+# Sensor fault injection
+# ---------------------------------------------------------------------------
+# During the 'sensor_fault' scenario exactly one sensor misbehaves.  The fault
+# is applied to the telemetry *after* the sensor has computed its normal
+# reading, so the physical model keeps running underneath, just like a real
+# device whose transmitter or probe fails.
+#
+#   dropout - the sensor goes silent (no frames are published at all)
+#   stuck   - the sensor keeps repeating the last reading it had
+#   spike   - the sensor publishes physically impossible values
+FAULT_MODES = {"dropout", "stuck", "spike"}
+FAULT_SENSORS = {"climate", "air", "vision", "occupancy", "energy"}
+
+# Two alternating frames of impossible values per sensor.  The backend's
+# plausibility check must reject every one of them.
+SPIKE_FRAMES = {
+    "climate": [{"temperature": 127.0, "moisture": 140.0}, {"temperature": -55.0, "moisture": -12.0}],
+    "air": [{"smoke_level": 4800, "co2_ppm": 120}, {"smoke_level": 0, "co2_ppm": 25000}],
+    "vision": [{"fire_found": True, "confidence": 3.7}, {"fire_found": False, "confidence": -0.4}],
+    "occupancy": [{"lux": 250000.0, "people": 40}, {"lux": -15.0, "people": -3}],
+    "energy": [{"power_kw": 85.0, "voltage": 480.0}, {"power_kw": -12.0, "voltage": 12.0}],
+}
+
+# Metadata keys are never frozen or spiked; only the measured values are.
+METADATA_KEYS = {"sensor_id", "scenario", "scenario_remaining_s", "request_id", "timestamp"}
 
 
 def utc_now_iso() -> str:
@@ -120,6 +147,12 @@ class ScenarioRuntime:
         self._started_at: Optional[str] = None
         self._last_command_at: Optional[str] = None
         self._expiry_logged = False
+        # 'sensor-air' -> 'air', 'sensor-vision' -> 'vision'
+        self.sensor_key = sensor_name.replace("sensor-", "", 1)
+        self._fault_mode: Optional[str] = None
+        self._frozen: Optional[Dict[str, Any]] = None
+        self._spike_index = 0
+        self._fault_logged: Optional[str] = None
 
         client.on_connect = self._on_connect
         client.on_message = self._on_message
@@ -141,6 +174,9 @@ class ScenarioRuntime:
             payload = json.loads(msg.payload.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as err:
             LOGGER.warning("[%s] Ignoring malformed simulation control: %s", self.sensor_name, err)
+            return
+        if not isinstance(payload, dict):
+            LOGGER.warning("[%s] Ignoring simulation control that is not a JSON object", self.sensor_name)
             return
 
         action = str(payload.get("action", "")).upper()
@@ -177,7 +213,12 @@ class ScenarioRuntime:
                 remaining = max(0.0, min(300.0, remaining))
 
             self._apply_locked(scenario, now + remaining, request_id, payload.get("started_at"))
+            self._fault_mode = self._parse_fault(payload) if scenario == "sensor_fault" else None
+            self._frozen = None
+            self._spike_index = 0
             self._expiry_logged = False
+            if self._fault_mode:
+                LOGGER.warning("[%s] FAULT INJECTION: this sensor will now be '%s'", self.sensor_name, self._fault_mode)
             LOGGER.warning(
                 "[%s] Scenario '%s' active for ~%.0fs (request %s)",
                 self.sensor_name,
@@ -186,8 +227,21 @@ class ScenarioRuntime:
                 request_id or "n/a",
             )
 
+    def _parse_fault(self, payload: Dict[str, Any]) -> Optional[str]:
+        """Return the fault mode if this command targets this sensor."""
+        fault = payload.get("fault")
+        if not isinstance(fault, dict):
+            return None
+        sensor = str(fault.get("sensor", "")).lower()
+        mode = str(fault.get("mode", "")).lower()
+        if sensor != self.sensor_key or mode not in FAULT_MODES:
+            return None
+        return mode
+
     def _apply_locked(self, scenario: str, expires_monotonic: float, request_id: Any, started_at: Any) -> None:
         self._scenario = scenario
+        if scenario == "nominal":
+            self._fault_mode = None
         self._expires_monotonic = expires_monotonic
         self._request_id = str(request_id) if request_id else None
         self._started_at = started_at if isinstance(started_at, str) else None
@@ -220,6 +274,51 @@ class ScenarioRuntime:
                 "request_id": self._request_id,
                 "timestamp": utc_now_iso(),
             }
+
+    def apply_fault(self, payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """
+        Pass a healthy telemetry frame through the active fault, if any.
+
+        Returns the frame to publish, or None when the sensor is 'silent'.
+        """
+        scenario, _remaining = self.current()
+        with self._lock:
+            mode = self._fault_mode if scenario == "sensor_fault" else None
+
+            if mode is None:
+                if self._fault_logged:
+                    LOGGER.info("[%s] Fault cleared - publishing healthy readings again", self.sensor_name)
+                self._frozen = None
+                self._fault_logged = None
+                return payload
+
+            if self._fault_logged != mode:
+                LOGGER.warning("[%s] Simulating fault '%s'", self.sensor_name, mode)
+                self._fault_logged = mode
+
+            if mode == "dropout":
+                return None
+
+            if mode == "stuck":
+                if self._frozen is None:
+                    self._frozen = {k: v for k, v in payload.items() if k not in METADATA_KEYS}
+                return {**payload, **self._frozen}
+
+            # spike
+            frames = SPIKE_FRAMES.get(self.sensor_key, [])
+            if not frames:
+                return payload
+            frame = frames[self._spike_index % len(frames)]
+            self._spike_index += 1
+            return {**payload, **frame}
+
+    def publish_telemetry(self, topic: str, payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """Apply any active fault, then publish. Returns what was actually sent."""
+        outgoing = self.apply_fault(payload)
+        if outgoing is None:
+            return None
+        publish_json(self.client, topic, outgoing)
+        return outgoing
 
 
 def approach(

@@ -90,6 +90,63 @@ const SCENARIOS = {
     defaultDurationSeconds: 45,
     expectedActuators: ['lighting', 'energy_alert'],
   },
+  sensor_fault: {
+    id: 'sensor_fault',
+    label: 'Sensor Fault',
+    icon: 'FAULT',
+    tone: 'warning',
+    description: 'One virtual sensor fails (goes silent, freezes or reports impossible values). The data-quality layer must detect it and keep policies from acting on bad data.',
+    defaultDurationSeconds: 60,
+    expectedActuators: [],
+  },
+};
+
+// ---------------------------------------------------------------------------
+// Sensor fault model & data-quality checks
+// ---------------------------------------------------------------------------
+const FAULT_SENSORS = ['climate', 'air', 'vision', 'occupancy', 'energy'];
+const FAULT_MODES = ['dropout', 'stuck', 'spike'];
+const DEFAULT_FAULT = { sensor: 'air', mode: 'spike' };
+
+// Physically plausible ranges. A frame with any field outside its range is
+// IMPLAUSIBLE and its values are not used by the policy engine.
+const PLAUSIBLE_RANGES = {
+  climate: { temperature: [-30, 60], moisture: [0, 100] },
+  air: { smoke_level: [0, 1000], co2_ppm: [300, 10000], pressure: [870, 1085] },
+  vision: { confidence: [0, 1] },
+  occupancy: { lux: [0, 100000], people: [0, 20] },
+  energy: { power_kw: [0, 30], voltage: [150, 260] },
+};
+
+// Fields that always carry a little noise on a healthy sensor. If all of them
+// repeat exactly for STUCK_FRAMES consecutive frames the sensor is STUCK.
+// The camera is not listed: its healthy output is legitimately constant
+// (no fire, confidence 0), so a frozen camera cannot be told apart this way.
+const STUCK_FIELDS = {
+  climate: ['temperature', 'moisture'],
+  air: ['smoke_level', 'co2_ppm', 'pressure'],
+  occupancy: ['lux'],
+  energy: ['power_kw', 'voltage'],
+};
+// 8 identical frames = ~24 s at 3 s/frame. Fewer frames would sometimes flag a
+// healthy but slow-moving climate sensor whose rounded values repeat by chance.
+const STUCK_FRAMES = Number.parseInt(process.env.STUCK_FRAMES || '8', 10);
+
+// Which sensors each policy reads. A policy with an unhealthy input is DEGRADED.
+const POLICY_INPUTS = {
+  fire_safety: ['air', 'vision'],
+  climate_comfort: ['climate'],
+  air_quality: ['air'],
+  occupancy_lighting: ['occupancy'],
+  peak_demand: ['energy'],
+};
+
+const SENSOR_LABELS = {
+  climate: 'Climate',
+  air: 'Air quality',
+  vision: 'Edge vision',
+  occupancy: 'Occupancy',
+  energy: 'Energy',
 };
 
 const DEFAULT_SCENARIO_DURATIONS = Object.fromEntries(
@@ -202,7 +259,9 @@ const systemState = {
     requestId: null,
     startedBy: 'system',
     description: SCENARIOS.nominal.description,
+    fault: null,
   },
+  sensorHealth: {},
   history: [],
   meta: {
     version: APP_VERSION,
@@ -224,6 +283,17 @@ for (const definition of Object.values(POLICY_DEFINITIONS)) {
     lastEvaluatedAt: null,
     lastTransitionAt: PROCESS_STARTED_AT,
     evaluationCount: 0,
+    degraded: [],
+  };
+}
+
+for (const key of FAULT_SENSORS) {
+  systemState.sensorHealth[key] = {
+    status: 'NO_DATA',
+    reason: 'No telemetry received yet',
+    since: PROCESS_STARTED_AT,
+    lastSignature: null,
+    repeatCount: 0,
   };
 }
 
@@ -256,7 +326,7 @@ function sensorIsOnline(sensor) {
 function buildState() {
   const sensors = {};
   for (const [key, value] of Object.entries(systemState.sensors)) {
-    sensors[key] = { ...value, online: sensorIsOnline(value) };
+    sensors[key] = { ...value, online: sensorIsOnline(value), health: publicHealth(key) };
   }
 
   const policies = {};
@@ -290,6 +360,12 @@ function buildState() {
   };
 }
 
+function publicHealth(key) {
+  const health = systemState.sensorHealth[key];
+  if (!health) return null;
+  return { status: health.status, reason: health.reason, since: health.since };
+}
+
 function severityForCategory(category) {
   if (category === 'FIRE_POLICY' || category === 'SIMULATION_FIRE') return 'critical';
   if (category === 'HVAC_POLICY' || category === 'AIR_POLICY' || category === 'LIGHTING_POLICY') return 'info';
@@ -321,6 +397,105 @@ function logSystemEvent(category, message, options) {
 function numberOrNull(value) {
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : null;
+}
+
+// ---------------------------------------------------------------------------
+// Sensor health (data-quality layer)
+// ---------------------------------------------------------------------------
+// Every frame is checked before the policy engine may use it:
+//   IMPLAUSIBLE - a value is outside its physical range (spike)
+//   STUCK       - noisy values repeat exactly for STUCK_FRAMES frames
+//   STALE       - no frame for SENSOR_STALE_MS (dropout)
+// Only sensors whose health is OK feed the policies.
+function sensorIsUsable(key) {
+  const health = systemState.sensorHealth[key];
+  return Boolean(health && health.status === 'OK');
+}
+
+function setSensorHealth(key, status, reason) {
+  const health = systemState.sensorHealth[key];
+  if (!health) return false;
+  const previous = health.status;
+  health.reason = reason;
+  if (previous === status) return false;
+
+  health.status = status;
+  health.since = isoNow();
+  const label = SENSOR_LABELS[key] || key;
+  if (status === 'OK') {
+    if (previous !== 'NO_DATA') {
+      logSystemEvent('SENSOR_HEALTH', label + ' sensor recovered (' + previous + ' -> OK).', {
+        details: { sensor: key, previous, status },
+        severity: 'success',
+      });
+    }
+  } else {
+    logSystemEvent('SENSOR_HEALTH', label + ' sensor fault detected: ' + status + ' - ' + reason, {
+      details: { sensor: key, previous, status, reason },
+      severity: 'warning',
+    });
+  }
+  return true;
+}
+
+function assessSensorFrame(key) {
+  const sensor = systemState.sensors[key];
+  const health = systemState.sensorHealth[key];
+  if (!sensor || !health) return false;
+
+  for (const [field, [min, max]] of Object.entries(PLAUSIBLE_RANGES[key] || {})) {
+    const value = sensor[field];
+    if (typeof value === 'number' && (value < min || value > max)) {
+      health.lastSignature = null;
+      health.repeatCount = 0;
+      return setSensorHealth(key, 'IMPLAUSIBLE', field + '=' + value + ' outside ' + min + '..' + max);
+    }
+  }
+
+  const fields = STUCK_FIELDS[key];
+  if (fields) {
+    const signature = JSON.stringify(fields.map((field) => sensor[field]));
+    health.repeatCount = signature === health.lastSignature ? health.repeatCount + 1 : 0;
+    health.lastSignature = signature;
+    if (health.repeatCount >= STUCK_FRAMES - 1) {
+      return setSensorHealth(key, 'STUCK', fields.join(', ') + ' unchanged for ' + (health.repeatCount + 1) + ' frames');
+    }
+  }
+
+  return setSensorHealth(key, 'OK', 'Readings plausible');
+}
+
+function checkSensorStaleness() {
+  let changed = false;
+  for (const key of FAULT_SENSORS) {
+    const sensor = systemState.sensors[key];
+    if (!sensor.lastUpdated || sensorIsOnline(sensor)) continue;
+    if (setSensorHealth(key, 'STALE', 'No frame for over ' + Math.round(SENSOR_STALE_MS / 1000) + ' s')) changed = true;
+  }
+  if (changed) {
+    evaluatePolicies();
+    broadcast({ type: 'SYSTEM_STATUS', state: buildState() });
+    recordSample(true);
+  }
+}
+
+// Unhealthy inputs of a policy (NO_DATA at start-up is not a fault).
+function degradedInputs(policyId) {
+  return (POLICY_INPUTS[policyId] || []).filter((key) => {
+    const health = systemState.sensorHealth[key];
+    return health && health.status !== 'OK' && health.status !== 'NO_DATA';
+  });
+}
+
+// Fail-safe rule: a policy may still switch ON from healthy inputs, but it
+// never switches OFF because an unhealthy sensor stopped reporting a hazard.
+function applyFaultHold(policy, isOn, wanted, reason) {
+  policy.degraded = degradedInputs(policy.id);
+  if (policy.enabled && isOn && !wanted && policy.degraded.length > 0) {
+    const names = policy.degraded.map((key) => SENSOR_LABELS[key] || key).join(' + ');
+    return { wanted: true, reason: 'HOLD - ' + names + ' sensor unhealthy; not clearing on bad data' };
+  }
+  return { wanted, reason };
 }
 
 // ---------------------------------------------------------------------------
@@ -360,7 +535,7 @@ function loadRecording() {
 function createRecordingSample() {
   const sensors = {};
   for (const [key, value] of Object.entries(systemState.sensors)) {
-    sensors[key] = { ...value };
+    sensors[key] = { ...value, health: publicHealth(key) };
   }
 
   const actuators = {};
@@ -379,6 +554,7 @@ function createRecordingSample() {
       enabled: value.enabled,
       status: value.status,
       lastTransitionAt: value.lastTransitionAt,
+      degraded: value.degraded || [],
     };
   }
 
@@ -392,6 +568,7 @@ function createRecordingSample() {
       scenario: systemState.simulation.scenario,
       label: systemState.simulation.label,
       active: systemState.simulation.active,
+      fault: systemState.simulation.fault || null,
     },
   };
 }
@@ -642,6 +819,7 @@ function publishSimulationControl(action, simulation) {
     started_at: simulation ? simulation.startedAt : null,
     expires_at: action === 'STOP' ? null : expiresAt,
     request_id: simulation ? simulation.requestId : null,
+    fault: action === 'STOP' || !simulation ? null : (simulation.fault || null),
     source: 'backend-engine',
     issued_at: now.toISOString(),
   };
@@ -662,11 +840,17 @@ function publishSimulationControl(action, simulation) {
 // ---------------------------------------------------------------------------
 // Policy engine
 // ---------------------------------------------------------------------------
+function isHeld(actuatorState) {
+  return /^HOLD\b/.test(String(actuatorState.trigger || actuatorState.reason || ''));
+}
+
 function setActuator(name, desired, details) {
   const actuator = systemState.actuators[name];
   if (!actuator) return false;
 
-  const changed = actuator.status !== desired.status || actuator.mode !== desired.mode;
+  // Entering or leaving a fault HOLD is a change even when status stays ON.
+  const holdChanged = isHeld(actuator) !== isHeld(desired);
+  const changed = actuator.status !== desired.status || actuator.mode !== desired.mode || holdChanged;
   if (!changed) return false;
 
   const updated = {
@@ -679,7 +863,8 @@ function setActuator(name, desired, details) {
   publishActuator(name, updated, true);
 
   const meta = ACTUATOR_META[name] || { label: name, category: 'SYSTEM', onSeverity: 'info', offSeverity: 'info' };
-  const action = desired.status === 'ON' ? 'ACTIVATED' : 'DEACTIVATED';
+  let action = desired.status === 'ON' ? 'ACTIVATED' : 'DEACTIVATED';
+  if (actuator.status === desired.status && holdChanged) action = isHeld(desired) ? 'HELD' : 'RESUMED';
   const severity = desired.status === 'ON' ? meta.onSeverity : meta.offSeverity;
 
   logSystemEvent(
@@ -705,14 +890,18 @@ function evaluatePolicies() {
   const lightingPolicy = systemState.policies.occupancy_lighting;
   const peakPolicy = systemState.policies.peak_demand;
 
-  const smoke = typeof air.smoke_level === 'number' ? air.smoke_level : null;
-  const co2 = typeof air.co2_ppm === 'number' ? air.co2_ppm : null;
-  const hasFire = vision.fire_found === true;
-  const temperature = typeof climate.temperature === 'number' ? climate.temperature : null;
-  const moisture = typeof climate.moisture === 'number' ? climate.moisture : null;
-  const occupied = occupancy.occupied === true;
-  const lux = typeof occupancy.lux === 'number' ? occupancy.lux : null;
-  const power = typeof energy.power_kw === 'number' ? energy.power_kw : null;
+  // Readings from an unhealthy sensor are treated as unknown (null).
+  const airOk = sensorIsUsable('air');
+  const climateOk = sensorIsUsable('climate');
+  const occupancyOk = sensorIsUsable('occupancy');
+  const smoke = airOk && typeof air.smoke_level === 'number' ? air.smoke_level : null;
+  const co2 = airOk && typeof air.co2_ppm === 'number' ? air.co2_ppm : null;
+  const hasFire = sensorIsUsable('vision') && vision.fire_found === true;
+  const temperature = climateOk && typeof climate.temperature === 'number' ? climate.temperature : null;
+  const moisture = climateOk && typeof climate.moisture === 'number' ? climate.moisture : null;
+  const occupied = occupancyOk && occupancy.occupied === true;
+  const lux = occupancyOk && typeof occupancy.lux === 'number' ? occupancy.lux : null;
+  const power = sensorIsUsable('energy') && typeof energy.power_kw === 'number' ? energy.power_kw : null;
 
   // --- Fire safety ---------------------------------------------------------
   const alarmIsOn = systemState.actuators.alarm.status === 'ON';
@@ -733,6 +922,8 @@ function evaluatePolicies() {
   } else if (firePolicy.enabled) {
     fireReason = 'No fire and smoke below clearance threshold';
   }
+
+  ({ wanted: alarmWanted, reason: fireReason } = applyFaultHold(firePolicy, alarmIsOn, alarmWanted, fireReason));
 
   setActuator('alarm', {
     status: alarmWanted ? 'ON' : 'OFF',
@@ -767,6 +958,8 @@ function evaluatePolicies() {
   } else if (climatePolicy.enabled) {
     hvacReason = 'Climate inside comfort envelope';
   }
+
+  ({ wanted: hvacWanted, reason: hvacReason } = applyFaultHold(climatePolicy, hvacIsOn, hvacWanted, hvacReason));
 
   setActuator('hvac', {
     status: hvacWanted ? 'ON' : 'OFF',
@@ -803,6 +996,8 @@ function evaluatePolicies() {
     airReason = 'Air quality below ventilation threshold';
   }
 
+  ({ wanted: ventilationWanted, reason: airReason } = applyFaultHold(airPolicy, ventilationIsOn, ventilationWanted, airReason));
+
   setActuator('ventilation', {
     status: ventilationWanted ? 'ON' : 'OFF',
     mode: ventilationWanted ? 'FRESH_AIR' : 'CLOSED',
@@ -834,6 +1029,8 @@ function evaluatePolicies() {
     lightingReason = occupied ? 'Ambient light adequate' : 'Room unoccupied';
   }
 
+  ({ wanted: lightingWanted, reason: lightingReason } = applyFaultHold(lightingPolicy, lightingIsOn, lightingWanted, lightingReason));
+
   setActuator('lighting', {
     status: lightingWanted ? 'ON' : 'OFF',
     mode: lightingWanted ? 'OCCUPANCY' : 'AMBIENT',
@@ -862,6 +1059,8 @@ function evaluatePolicies() {
   } else if (peakPolicy.enabled) {
     peakReason = 'Demand within advisory threshold';
   }
+
+  ({ wanted: peakWanted, reason: peakReason } = applyFaultHold(peakPolicy, peakIsOn, peakWanted, peakReason));
 
   setActuator('energy_alert', {
     status: peakWanted ? 'ON' : 'OFF',
@@ -904,11 +1103,31 @@ function setPolicyEnabled(policyId, enabled, actor) {
 // ---------------------------------------------------------------------------
 let simulationClock = null;
 
-function startSimulation(scenarioId, durationSeconds, actor) {
+function parseFault(input) {
+  const source = input && typeof input === 'object' ? input : {};
+  const sensor = String(source.sensor || DEFAULT_FAULT.sensor).toLowerCase();
+  const mode = String(source.mode || DEFAULT_FAULT.mode).toLowerCase();
+  if (!FAULT_SENSORS.includes(sensor)) {
+    return { error: 'fault.sensor must be one of: ' + FAULT_SENSORS.join(', ') };
+  }
+  if (!FAULT_MODES.includes(mode)) {
+    return { error: 'fault.mode must be one of: ' + FAULT_MODES.join(', ') };
+  }
+  return { fault: { sensor, mode } };
+}
+
+function startSimulation(scenarioId, durationSeconds, actor, faultInput) {
   const id = String(scenarioId || '').toLowerCase();
-  const scenario = SCENARIOS[id];
+  const scenario = Object.prototype.hasOwnProperty.call(SCENARIOS, id) ? SCENARIOS[id] : null;
 
   if (!scenario) return { ok: false, error: 'Unknown scenario: ' + scenarioId };
+
+  let fault = null;
+  if (id === 'sensor_fault') {
+    const parsed = parseFault(faultInput);
+    if (parsed.error) return { ok: false, error: parsed.error };
+    fault = parsed.fault;
+  }
   if (id === 'nominal') return stopSimulation('Operator selected nominal conditions', actor || 'web');
 
   if (!mqttClient.connected) {
@@ -931,7 +1150,8 @@ function startSimulation(scenarioId, durationSeconds, actor) {
   const simulation = {
     id: requestId,
     scenario: id,
-    label: scenario.label,
+    label: fault ? scenario.label + ' (' + fault.sensor + ' / ' + fault.mode + ')' : scenario.label,
+    fault,
     active: true,
     startedAt: startedAt.toISOString(),
     expiresAt: expiresAt.toISOString(),
@@ -949,12 +1169,13 @@ function startSimulation(scenarioId, durationSeconds, actor) {
     logSystemEvent('SYSTEM', 'Scenario control delivery failed: ' + err.message, { severity: 'critical' });
   });
 
-  logSystemEvent('SIMULATION', scenario.label + ' started for ' + requestedDuration + 's (by ' + simulation.startedBy + ')', {
+  logSystemEvent('SIMULATION', simulation.label + ' started for ' + requestedDuration + 's (by ' + simulation.startedBy + ')', {
     details: {
       scenario: id,
       durationSeconds: requestedDuration,
       requestId,
       expectedActuators: scenario.expectedActuators,
+      fault,
     },
     severity: scenario.tone === 'critical' ? 'critical' : 'warning',
   });
@@ -981,6 +1202,7 @@ function stopSimulation(reason, actor) {
     requestId: null,
     startedBy: actor || 'system',
     description: SCENARIOS.nominal.description,
+    fault: null,
   };
 
   if (mqttClient.connected) {
@@ -1026,6 +1248,10 @@ function tickSimulation() {
 simulationClock = setInterval(tickSimulation, 1000);
 if (typeof simulationClock.unref === 'function') simulationClock.unref();
 
+// Dropout detection cannot wait for a frame (there is none), so poll it.
+const healthClock = setInterval(checkSensorStaleness, 1000);
+if (typeof healthClock.unref === 'function') healthClock.unref();
+
 // ---------------------------------------------------------------------------
 // MQTT message handling
 // ---------------------------------------------------------------------------
@@ -1035,6 +1261,12 @@ mqttClient.on('message', (topic, rawMessage) => {
     payload = JSON.parse(rawMessage.toString());
   } catch (err) {
     console.warn('[MQTT] Ignoring non-JSON message on ' + topic);
+    return;
+  }
+  // 'null', '5' or '[]' are valid JSON but not telemetry; without this guard
+  // reading a property of null would crash the whole backend process.
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    console.warn('[MQTT] Ignoring message that is not a JSON object on ' + topic);
     return;
   }
 
@@ -1110,6 +1342,7 @@ mqttClient.on('message', (topic, rawMessage) => {
       return;
     }
 
+    assessSensorFrame(subtopic === 'vision/yolo' ? 'vision' : subtopic);
     evaluatePolicies();
     broadcast({ type: 'TELEMETRY_UPDATE', sensor: subtopic, payload, state: buildState(), timestamp: lastUpdated });
     recordSample(false);
@@ -1200,6 +1433,8 @@ const server = http.createServer(async (req, res) => {
         scenarios: Object.values(SCENARIOS),
         defaultDurations: DEFAULT_SCENARIO_DURATIONS,
         maxDurationSeconds: MAX_SIMULATION_SECONDS,
+        faultSensors: FAULT_SENSORS,
+        faultModes: FAULT_MODES,
       });
     }
 
@@ -1232,7 +1467,8 @@ const server = http.createServer(async (req, res) => {
       const result = startSimulation(
         body.scenario || body.scenarioId,
         body.durationSeconds,
-        body.actor || 'http-api'
+        body.actor || 'http-api',
+        body.fault || { sensor: body.faultSensor, mode: body.faultMode }
       );
       if (!result.ok) {
         return sendJson(res, result.error.includes('MQTT') ? 503 : 400, result);
@@ -1307,7 +1543,8 @@ function handleWebSocketCommand(ws, data) {
     result = startSimulation(
       data.scenario || data.scenarioId,
       data.durationSeconds,
-      data.actor || 'web-ui'
+      data.actor || 'web-ui',
+      data.fault || { sensor: data.faultSensor, mode: data.faultMode }
     );
     if (!result.ok) return commandError(ws, result.error);
     return commandResult(ws, action, result);
@@ -1432,6 +1669,7 @@ function gracefulShutdown(signal) {
   console.log('\n[SYSTEM] ' + signal + ' received; shutting down gracefully...');
 
   if (simulationClock) clearInterval(simulationClock);
+  clearInterval(healthClock);
   clearInterval(heartbeat);
 
   if (mqttClient.connected) {

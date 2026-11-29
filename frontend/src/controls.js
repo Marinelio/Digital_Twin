@@ -14,7 +14,16 @@ function sendCommand(payload) {
 function startScenario(scenarioId) {
   if (twinState.replay.active) exitReplay(true);
   const duration = Number(twinState.selectedDuration) || 45;
-  if (!sendCommand({ action: 'START_SCENARIO', scenario: scenarioId, durationSeconds: duration, actor: 'web-ui' })) return;
+  const command = { action: 'START_SCENARIO', scenario: scenarioId, durationSeconds: duration, actor: 'web-ui' };
+  if (scenarioId === 'sensor_fault') {
+    const sensor = byId('fault-sensor');
+    const mode = byId('fault-mode');
+    command.fault = {
+      sensor: sensor ? sensor.value : 'air',
+      mode: mode ? mode.value : 'spike',
+    };
+  }
+  if (!sendCommand(command)) return;
   const button = document.querySelector('[data-scenario="' + scenarioId + '"]');
   if (button) {
     button.classList.add('active');
@@ -159,6 +168,7 @@ function setupUserControls() {
     if (event.key === '2') startScenario('smoke');
     if (event.key === '3') startScenario('heatwave');
     if (event.key === '4') startScenario('evening');
+    if (event.key === '5') startScenario('sensor_fault');
     if (event.key === '0' || event.key === 'Escape') stopScenario();
   });
 }
