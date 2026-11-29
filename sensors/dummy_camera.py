@@ -29,7 +29,6 @@ from sim_common import (
     connect_with_retry,
     create_mqtt_client,
     next_interval,
-    publish_json,
 )
 
 logging.basicConfig(
@@ -173,7 +172,12 @@ def main() -> None:
         while running:
             tick_start = time.monotonic()
             payload = {**detector.run_inference(), **runtime.metadata()}
-            publish_json(client, MQTT_TOPIC, payload)
+            sent = runtime.publish_telemetry(MQTT_TOPIC, payload)
+            if sent is None:
+                logger.warning("FAULT dropout: reading computed but not published")
+                time.sleep(next_interval(PUBLISH_INTERVAL, tick_start))
+                continue
+            payload = sent
             if payload.get("fire_found"):
                 logger.warning("Published FIRE detection -> confidence=%.2f", payload["confidence"])
             else:

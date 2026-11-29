@@ -1252,6 +1252,8 @@ function renderFreshness() {
     element.classList.toggle('online', !age.stale && age.ageSeconds !== null && twinState.connected);
     element.classList.toggle('stale', (age.stale || !twinState.connected) && age.ageSeconds !== null);
   }
+  // Fault badges must win over the normal freshness text (health.js).
+  if (typeof renderSensorHealth === 'function') renderSensorHealth();
 }
 
 // ---------------------------------------------------------------------------

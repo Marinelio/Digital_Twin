@@ -30,7 +30,8 @@ make the state and policy reactions visible.
 | 3D house | Three.js scene with fire pulse, smoke and embers, HVAC fan, ventilation turbine, warm lighting, energy meter and camera presets |
 | Web panel | Flat technical console: sensor telemetry, policy engine, actuator state, event audit and service/connection health |
 | Data panel | Persistent telemetry recorder, historical replay at 0.5–4x, and an editable policy lab that previews the twin and policy decisions |
-| Scenarios | Fire, Smoke, Heatwave, Evening Peak and Nominal, each with a countdown and auto-expiry |
+| Scenarios | Fire, Smoke, Heatwave, Evening Peak, Sensor Fault and Nominal, each with a countdown and auto-expiry |
+| Data quality | Every frame is checked for impossible values, frozen readings and silence; only healthy sensors feed the policies |
 | Documentation | This README, [AGENTS.md](AGENTS.md), and an HTTP-driven end-to-end test |
 
 The web app uses locally vendored Three.js and OrbitControls. There are no CDN
@@ -230,11 +231,48 @@ Choose 30/45/60/90 seconds, then inject:
 - **Heatwave** — high dry-bulb temperature and humidity.
 - **Evening Peak** — occupied room, low ambient light and a 4.7 kW EV charging
   peak, exercising lighting and energy advisory together.
+- **Sensor fault** — pick a sensor and a fault mode with the two **Fault**
+  selectors; that one sensor misbehaves (see below).
 - **Nominal** — stop, return all sensors to ambient and let hysteresis clear
   actuators.
 
 Keyboard shortcuts: **1** fire, **2** smoke, **3** heatwave, **4** evening,
-**0** / **Esc** stop.
+**5** sensor fault, **0** / **Esc** stop.
+
+---
+
+## Sensor faults and data quality
+
+Real sensor networks fail: probes freeze, transmitters die and electronics
+glitch. The **Sensor Fault** scenario makes one virtual sensor fail so you can
+watch the backend's data-quality layer catch it.
+
+| Fault mode | What the sensor does | How the backend detects it | Health status |
+| :--- | :--- | :--- | :--- |
+| <code>spike</code> | Publishes physically impossible values (e.g. 4800 ppm smoke, 127 °C) | A value is outside its plausible range | <code>IMPLAUSIBLE</code> (on the first frame) |
+| <code>stuck</code> | Keeps repeating its last reading | Normally noisy fields repeat exactly for 8 frames | <code>STUCK</code> (~24 s) |
+| <code>dropout</code> | Goes silent | No frame for 12 s | <code>STALE</code> (~12 s) |
+
+What happens when a sensor is unhealthy:
+
+1. Its card turns red and shows <code>FAULT / &lt;status&gt;</code> plus the reason.
+   The raw (bad) values stay visible on purpose.
+2. Its readings are treated as **unknown** by the policy engine, so impossible
+   smoke cannot trip the fire alarm and a frozen thermometer cannot run the HVAC.
+3. Every policy that reads it is marked <code>DEGRADED</code>.
+4. **Fail-safe hold:** a policy may still turn ON from its healthy inputs, but it
+   never turns OFF just because its sensor died. A ringing alarm stays on (trigger
+   <code>HOLD - …</code>) until the sensor is healthy again and the hazard has
+   really cleared.
+5. When the fault ends the sensor recovers to <code>OK</code> and an event is logged.
+
+Plausible ranges: temperature −30…60 °C, humidity 0…100 %, smoke 0…1000 ppm,
+CO2 300…10000 ppm, pressure 870…1085 hPa, camera confidence 0…1, light
+0…100000 lx, people 0…20, demand 0…30 kW, voltage 150…260 V.
+
+The camera is not checked for <code>stuck</code>: its healthy output is
+legitimately constant (no fire, confidence 0), so a frozen camera cannot be told
+apart from a quiet room. That limitation is deliberate and worth noticing.
 
 ---
 
@@ -300,6 +338,7 @@ state, which is why it reports trip conditions rather than hysteresis state.
 | <code>smoke</code> | 24.4 °C / 44.5 % | 138 ppm / 1160 ppm / 1012 hPa | smoke haze, no fire | occupied / 145 lx / 0.62 kW | alarm + ventilation |
 | <code>heatwave</code> | 31.4 °C / 69.5 % | 11 ppm / 690 ppm / 1009 hPa | clear | occupied / 190 lx / 3.15 kW | HVAC |
 | <code>evening</code> | 24 °C / 46 % | 10 ppm / 660 ppm / 1013 hPa | clear | 2 people / 42 lx / 4.72 kW | lighting + peak advisory |
+| <code>sensor_fault</code> | nominal | nominal | nominal | nominal | the chosen sensor fails; its health goes bad and dependent policies are DEGRADED |
 
 Sensors approach their targets with a first-order lag and noise. They do not
 jump instantly. A sensor that starts during an active scenario reads the retained
@@ -409,7 +448,10 @@ Topic <code>home/simulation/control</code>, retained QoS 1:
 ~~~
 
 STOP uses <code>action: "STOP"</code> and <code>scenario: "nominal"</code>.
-Durations are 5–300 seconds. A late-starting sensor receives the retained
+Durations are 5–300 seconds. For <code>sensor_fault</code> the command also
+carries <code>"fault": {"sensor": "air", "mode": "spike"}</code>; sensor is one of
+climate, air, vision, occupancy, energy and mode one of spike, stuck, dropout.
+Other scenarios send <code>"fault": null</code>. A late-starting sensor receives the retained
 command and joins the active scenario.
 
 ### Actuators
@@ -665,6 +707,7 @@ python3 tests/smoke_test.py --base-url http://localhost:8080
 | backend-engine | RECORDING_LIMIT | 720 | In-memory sample limit |
 | backend-engine | MAX_SIMULATION_SECONDS | 300 | Maximum scenario duration |
 | backend-engine | SENSOR_STALE_MS | 12000 | Stale threshold |
+| backend-engine | STUCK_FRAMES | 8 | Identical frames before a sensor is STUCK |
 
 Recorder disk usage grows with runtime. The in-memory ring is bounded; the JSONL
 file is append-only. Clear it from the data panel or delete the
@@ -690,12 +733,14 @@ The test exercises the real MQTT pipeline through the HTTP API. It checks:
 - dry-run returns all five decisions and all five trigger on a stress case;
 - heatwave → HVAC and policy arm/disarm;
 - evening → lighting + peak advisory and lighting arm/disarm;
-- fire → vision, alarm, ventilation and eventual hysteresis clear.
+- fire → vision, alarm, ventilation and eventual hysteresis clear;
+- sensor faults → spike / dropout / stuck detection and recovery, no false alarm
+  from impossible smoke, and the fail-safe alarm hold.
 
 Expected output ends with:
 
 ~~~text
-== Result: 32 passed, 0 failed ==
+== Result: 48 passed, 0 failed ==
 ~~~
 
 The test takes about a minute. Do not operate the UI concurrently; the test and

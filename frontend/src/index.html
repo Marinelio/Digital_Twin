@@ -382,6 +382,21 @@
         <button id="btn-sim-smoke" class="scenario-button smoke" data-scenario="smoke" type="button"><i></i>Smoke</button>
         <button id="btn-sim-heat" class="scenario-button heat" data-scenario="heatwave" type="button"><i></i>Heatwave</button>
         <button id="btn-sim-evening" class="scenario-button evening" data-scenario="evening" type="button"><i></i>Evening peak</button>
+        <button id="btn-sim-fault" class="scenario-button fault" data-scenario="sensor_fault" type="button" title="Make one sensor fail and watch the data-quality layer react"><i></i>Sensor fault</button>
+        <label class="duration-control">Fault
+          <select id="fault-sensor" title="Which sensor fails">
+            <option value="air" selected>Air</option>
+            <option value="climate">Climate</option>
+            <option value="vision">Vision</option>
+            <option value="occupancy">Occupancy</option>
+            <option value="energy">Energy</option>
+          </select>
+          <select id="fault-mode" title="How it fails">
+            <option value="spike" selected>Spike</option>
+            <option value="stuck">Stuck</option>
+            <option value="dropout">Dropout</option>
+          </select>
+        </label>
         <button id="btn-reset" class="scenario-button nominal" type="button"><i></i>Nominal</button>
         <label class="duration-control">Run
           <select id="sim-duration">
@@ -409,6 +424,7 @@
   <script src="main.js"></script>
   <script src="replay.js"></script>
   <script src="lab.js"></script>
+  <script src="health.js"></script>
   <script src="controls.js"></script>
   <script src="boot.js"></script>
 </body>

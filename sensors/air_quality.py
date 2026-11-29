@@ -25,7 +25,6 @@ from sim_common import (
     connect_with_retry,
     create_mqtt_client,
     next_interval,
-    publish_json,
 )
 
 logging.basicConfig(
@@ -120,7 +119,12 @@ def main() -> None:
                 "pressure": round(pressure, 1),
                 **runtime.metadata(),
             }
-            publish_json(client, MQTT_TOPIC, payload)
+            sent = runtime.publish_telemetry(MQTT_TOPIC, payload)
+            if sent is None:
+                logger.warning("FAULT dropout: reading computed but not published")
+                time.sleep(next_interval(PUBLISH_INTERVAL, tick_start))
+                continue
+            payload = sent
             logger.info(
                 "Published -> smoke=%sppm co2=%sppm pressure=%.1fhPa scenario=%s",
                 payload["smoke_level"],

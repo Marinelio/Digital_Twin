@@ -713,6 +713,16 @@ sub {
   opacity: 0.58;
 }
 
+/* Sensor fault / degraded policy (health.js) */
+.sensor.faulty {
+  background: var(--red-soft);
+  box-shadow: inset 2px 0 0 var(--red);
+}
+
+.policy-card.degraded {
+  box-shadow: inset 2px 0 0 var(--amber);
+}
+
 .policy-rule {
   margin: 5px 0 0 26px;
   color: var(--muted);
@@ -1553,6 +1563,7 @@ sub {
 .scenario-button.heat i { background: var(--amber); }
 .scenario-button.evening i { background: var(--blue); }
 .scenario-button.nominal i { background: var(--green); }
+.scenario-button.fault i { background: #a07cc0; }
 
 .scenario-button:hover,
 .camera-button:hover {

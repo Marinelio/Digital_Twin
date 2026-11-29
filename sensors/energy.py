@@ -24,7 +24,6 @@ from sim_common import (
     connect_with_retry,
     create_mqtt_client,
     next_interval,
-    publish_json,
 )
 
 logging.basicConfig(
@@ -113,7 +112,12 @@ def main() -> None:
                 "energy_today_kwh": round(energy_today_kwh, 2),
                 **runtime.metadata(),
             }
-            publish_json(client, MQTT_TOPIC, payload)
+            sent = runtime.publish_telemetry(MQTT_TOPIC, payload)
+            if sent is None:
+                logger.warning("FAULT dropout: reading computed but not published")
+                time.sleep(next_interval(PUBLISH_INTERVAL, tick_start))
+                continue
+            payload = sent
             logger.info(
                 "Published -> power=%.2fkW voltage=%.1fV current=%.1fA today=%.2fkWh scenario=%s",
                 payload["power_kw"],
