@@ -262,6 +262,20 @@ sub {
   letter-spacing: 0.3px;
 }
 
+.model-link {
+  padding: 5px 8px;
+  border: 1px solid rgba(216, 167, 79, 0.35);
+  color: var(--amber);
+  font-family: var(--mono);
+  font-size: 8px;
+  letter-spacing: 0.4px;
+  white-space: nowrap;
+}
+
+.model-link:hover {
+  background: var(--amber-soft);
+}
+
 .connection-badge {
   display: flex;
   align-items: center;

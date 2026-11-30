@@ -105,9 +105,18 @@ DT/
 │   ├── health.js           # sensor fault badges + DEGRADED policy markers
 │   ├── controls.js         # controls, command dispatch, live indicators
 │   ├── boot.js             # boot only
+│   ├── model.html          # standalone mathematical model lab
+│   ├── model.css
+│   ├── model.js
 │   └── vendor/
-├── tests/smoke_test.py
-├── docs/screenshots/
+├── simulation/
+│   └── house_model.py      # Python reference implementation of the model
+├── tests/
+│   ├── smoke_test.py
+│   └── test_house_model.py
+├── docs/
+│   ├── MODEL.md            # derivation, parameter table, validation
+│   └── screenshots/
 └── README.md / AGENTS.md / LICENSE
 ~~~
 
@@ -117,6 +126,10 @@ before <code>boot.js</code>.
 
 Script order in <code>index.html</code>:
 three, OrbitControls, main, replay, lab, health, controls, boot.
+
+The model lab is a separate page: <code>model.html</code> loads only
+<code>model.css</code> and <code>model.js</code>. Do not mix dashboard globals into
+it. Its Python reference is <code>simulation/house_model.py</code>.
 
 ---
 
@@ -305,7 +318,46 @@ REQUEST_STATE. Legacy trigger actions remain.
 
 ---
 
-## 9. Testing & definition of done
+## 9. Physical model lab
+
+The model lab is the mathematical explanation of the house. It is deliberately
+separate from the live MQTT sensor services.
+
+- <code>frontend/src/model.html</code> — diagram, equations, controls, charts.
+- <code>frontend/src/model.js</code> — browser implementation of the same ODEs.
+- <code>simulation/house_model.py</code> — dependency-free Python reference.
+- <code>docs/MODEL.md</code> — derivation, assumptions, parameter table,
+  stability bound, results and limitations.
+
+The model is a **two-node lumped-capacitance network**:
+
+~~~text
+C_a dT_a/dt = (UA_env + UA_inf)(T_o − T_a)
+            + UA_am(T_m − T_a) + Q_solar,a + Q_int + Q_HVAC
+C_m dT_m/dt = UA_am(T_a − T_m) + UA_mo(T_o − T_m) + Q_solar,m
+dw/dt = ACH/3600 (w_o − w) + (G_w − G_dehum)/m_air
+dC/dt = ACH/3600 (C_o − C) + n G_CO2 / V
+~~~
+
+The controller is a deadband thermostat, and the integration is explicit Euler
+at 60 s. The model must remain deterministic; do not add random sensor noise to
+the model page. The live digital twin is the noisy counterpart.
+
+When changing the model:
+
+1. Update the equations in both <code>model.js</code> and
+   <code>house_model.py</code>.
+2. Keep the default parameter values aligned.
+3. Update <code>docs/MODEL.md</code> and the parameter table.
+4. Run <code>python3 -m unittest tests.test_house_model -v</code>.
+5. Open <code>/model.html</code> and verify all four charts and CSV export.
+
+Do not claim the model is calibrated to a real building. It is a transparent
+screening model.
+
+---
+
+## 10. Testing & definition of done
 
 ~~~bash
 docker compose up --build -d
@@ -313,6 +365,12 @@ python3 tests/smoke_test.py
 ~~~
 
 Expected: <code>== Result: 48 passed, 0 failed ==</code>.
+
+Physical model tests:
+
+~~~bash
+python3 -m unittest tests.test_house_model -v
+~~~
 
 Tests cover:
 
@@ -327,8 +385,10 @@ Before finishing:
 
 - [ ] <code>docker compose up --build -d</code> succeeds.
 - [ ] <code>python3 tests/smoke_test.py</code> passes 48/48.
+- [ ] <code>python3 -m unittest tests.test_house_model -v</code> passes.
+- [ ] <code>/model.html</code> loads without console errors and all four charts draw.
 - [ ] <code>node --check</code> passes for backend and all frontend JS files.
-- [ ] <code>python3 -m py_compile sensors/*.py tests/smoke_test.py</code> passes.
+- [ ] <code>python3 -m py_compile sensors/*.py simulation/*.py tests/*.py</code> passes.
 - [ ] New frontend JS files are readable by Nginx (mode 0644).
 - [ ] No sensor telemetry is written by backend/browser.
 - [ ] Lab remains read-only; replay remains local.
@@ -337,7 +397,7 @@ Before finishing:
 
 ---
 
-## 10. Extension recipes
+## 11. Extension recipes
 
 ### Add a sensor
 
@@ -371,7 +431,7 @@ remove/update the fake-data labelling honestly.
 
 ---
 
-## 11. Security and safety
+## 12. Security and safety
 
 - Anonymous MQTT, plain HTTP/WS and open CORS are local-demo choices only.
 - Do not expose ports 1883/9001/8080 to untrusted networks.

@@ -1,4 +1,4 @@
-.PHONY: up down logs ps test clean
+.PHONY: up down logs ps test test-model clean
 
 up:
 	docker compose up --build -d
@@ -14,6 +14,9 @@ ps:
 
 test:
 	python3 tests/smoke_test.py
+
+test-model:
+	python3 -m unittest tests.test_house_model -v
 
 clean:
 	docker compose down -v --remove-orphans

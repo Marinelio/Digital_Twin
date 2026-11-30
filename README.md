@@ -30,6 +30,7 @@ make the state and policy reactions visible.
 | 3D house | Three.js scene with fire pulse, smoke and embers, HVAC fan, ventilation turbine, warm lighting, energy meter and camera presets |
 | Web panel | Flat technical console: sensor telemetry, policy engine, actuator state, event audit and service/connection health |
 | Data panel | Persistent telemetry recorder, historical replay at 0.5–4x, and an editable policy lab that previews the twin and policy decisions |
+| Mathematical model | Two-node lumped-capacitance house model with thermal, moisture and CO2 balances, plus an interactive Model Lab and Python reference implementation |
 | Scenarios | Fire, Smoke, Heatwave, Evening Peak, Sensor Fault and Nominal, each with a countdown and auto-expiry |
 | Data quality | Every frame is checked for impossible values, frozen readings and silence; only healthy sensors feed the policies |
 | Documentation | This README, [AGENTS.md](AGENTS.md), and an HTTP-driven end-to-end test |
@@ -145,6 +146,7 @@ Open:
 | URL | Purpose |
 | :--- | :--- |
 | <http://localhost:3000> | 3D digital twin, telemetry, recorder and policy lab |
+| <http://localhost:3000/model.html> | Interactive mathematical model lab |
 | <http://localhost:8080/health> | Backend / MQTT health |
 | <http://localhost:8080/api/state> | Full live state |
 | <http://localhost:8080/api/recording> | Recorded samples |
@@ -328,6 +330,38 @@ The dry-run evaluator treats each policy as starting from its idle actuator
 state, which is why it reports trip conditions rather than hysteresis state.
 
 ---
+
+## Mathematical model and Model Lab
+
+The teacher-facing physical explanation is in
+[docs/MODEL.md](docs/MODEL.md). It derives a two-node lumped-capacitance model
+for the same house:
+
+- indoor air and building mass temperatures;
+- envelope conduction, infiltration and solar gains;
+- occupancy and lighting gains;
+- moisture transport and dehumidification;
+- CO2 as a well-mixed tracer;
+- deadband HVAC control, COP and electrical energy;
+- explicit Euler integration at 60 s;
+- a comfort metric and full parameter table.
+
+Open **Model Lab** from the dashboard header or at
+<http://localhost:3000/model.html>. The page includes the network diagram,
+equations, editable parameters, a 24-hour simulation, four charts and CSV
+export. <code>Seed from live twin</code> copies the current indoor temperature, humidity,
+CO2 and occupancy into the initial state; the forecast itself remains a
+physical model rather than a replay of recorded data.
+
+![Model lab](docs/screenshots/model-lab.png)
+
+The reference implementation is [simulation/house_model.py](simulation/house_model.py):
+
+~~~bash
+python3 simulation/house_model.py --preset hot --hours 24 --json
+python3 simulation/house_model.py --preset evening --hours 12 --out /tmp/evening.csv
+python3 -m unittest tests.test_house_model -v
+~~~
 
 ## Scenarios
 
@@ -613,19 +647,30 @@ DT/
 │       ├── main.js          # 3D scene, WebSocket, core render
 │       ├── replay.js        # recorder table and replay
 │       ├── lab.js           # policy lab and event log
+│       ├── health.js        # sensor health / degraded policy badges
 │       ├── controls.js      # buttons, switches, commands
 │       ├── boot.js          # boot sequence
+│       ├── model.html       # interactive physical-model lab
+│       ├── model.css
+│       ├── model.js
 │       └── vendor/
-├── tests/smoke_test.py
-├── docs/screenshots/
+├── simulation/
+│   └── house_model.py       # Python reference ODE model
+├── tests/
+│   ├── smoke_test.py        # 48-check end-to-end test
+│   └── test_house_model.py  # model unit tests
+├── docs/
+│   ├── MODEL.md             # mathematical derivation and validation
+│   └── screenshots/
 ├── README.md
 ├── AGENTS.md
 └── LICENSE
 ~~~
 
-The JavaScript is split into small classic scripts to keep each file readable
-and cache-friendly. All share the same global state and load in order:
-main → replay → lab → controls → boot.
+The dashboard JavaScript is split into small classic scripts to keep each file
+readable and cache-friendly. All share the same global state and load in order:
+main → replay → lab → health → controls → boot. The model lab is a standalone
+page with its own <code>model.css</code> and <code>model.js</code>.
 
 ---
 
@@ -746,6 +791,19 @@ Expected output ends with:
 The test takes about a minute. Do not operate the UI concurrently; the test and
 the UI share one live orchestrator, so extra commands can legitimately change
 state mid-test.
+
+### Physical model tests
+
+The reference house model has its own unit tests; they do not require Docker:
+
+~~~bash
+python3 -m unittest tests.test_house_model -v
+# or
+make test-model
+~~~
+
+These validate psychrometric conversions, passive cooling, physical bounds,
+comfort calculation and CSV export.
 
 Manual checks:
 
