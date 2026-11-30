@@ -331,6 +331,22 @@ state, which is why it reports trip conditions rather than hysteresis state.
 
 ---
 
+## Presentation (Greek)
+
+A short Greek presentation with English technical terminology is included:
+
+- [docs/presentation.html](docs/presentation.html) — interactive 11-slide HTML deck.
+- [docs/presentation.pdf](docs/presentation.pdf) — print-ready PDF.
+- [docs/digital-twin.mmd](docs/digital-twin.mmd) — Mermaid source for the data-flow diagram.
+- [docs/digital-twin.svg](docs/digital-twin.svg) — rendered diagram used in the deck.
+
+Open the HTML directly or serve the docs folder:
+
+~~~bash
+python3 -m http.server 4000 --directory docs
+# then open http://localhost:4000/presentation.html
+~~~
+
 ## Mathematical model and Model Lab
 
 The teacher-facing physical explanation is in
@@ -661,6 +677,10 @@ DT/
 │   └── test_house_model.py  # model unit tests
 ├── docs/
 │   ├── MODEL.md             # mathematical derivation and validation
+│   ├── presentation.html    # Greek slide deck
+│   ├── presentation.pdf     # print-ready deck
+│   ├── digital-twin.mmd      # Mermaid source
+│   ├── digital-twin.svg      # rendered Mermaid diagram
 │   └── screenshots/
 ├── README.md
 ├── AGENTS.md

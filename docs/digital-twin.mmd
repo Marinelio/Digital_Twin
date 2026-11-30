@@ -1,0 +1,25 @@
+%% Digital Twin data flow (Mermaid)
+flowchart LR
+  S["5 virtual sensors<br/>Docker services"]
+  MQ(["MQTT broker<br/>Mosquitto · 1883"])
+  B["Backend<br/>data quality · 5 policies · scenarios<br/>recorder · REST + WebSocket"]
+  A["5 actuators<br/>alarm · HVAC · ventilation<br/>lighting · energy alert"]
+  W["Web client<br/>3D twin · data panel<br/>Model Lab (3R2C)"]
+
+  S -->|"telemetry"| MQ
+  MQ -->|"sensor frames"| B
+  B -->|"retained actuator state"| A
+  A -->|"state echo"| MQ
+  MQ -->|"scenario command"| S
+  B <-->|"state + commands"| W
+
+  classDef sensor fill:#eef2f1,stroke:#5f7c78,color:#1c2a2a;
+  classDef broker fill:#e9dfd3,stroke:#9d7656,color:#2b211a;
+  classDef backend fill:#e8edf0,stroke:#526d7a,color:#17242b;
+  classDef actuator fill:#f1e9de,stroke:#aa7d4c,color:#332315;
+  classDef web fill:#f4f1ea,stroke:#7b7568,color:#24211c;
+  class S sensor;
+  class MQ broker;
+  class B backend;
+  class A actuator;
+  class W web;

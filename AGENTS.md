@@ -116,6 +116,10 @@ DT/
 │   └── test_house_model.py
 ├── docs/
 │   ├── MODEL.md            # derivation, parameter table, validation
+│   ├── presentation.html   # Greek 11-slide deck
+│   ├── presentation.pdf
+│   ├── digital-twin.mmd    # Mermaid source
+│   ├── digital-twin.svg    # rendered diagram
 │   └── screenshots/
 └── README.md / AGENTS.md / LICENSE
 ~~~
@@ -354,6 +358,12 @@ When changing the model:
 
 Do not claim the model is calibrated to a real building. It is a transparent
 screening model.
+
+The teacher-facing Greek deck is <code>docs/presentation.html</code> with a
+print-ready <code>docs/presentation.pdf</code>. It embeds
+<code>docs/digital-twin.svg</code>; the editable source is
+<code>docs/digital-twin.mmd</code>. Keep Greek narrative and English technical
+terms, and keep the deck self-contained apart from local docs assets.
 
 ---
 

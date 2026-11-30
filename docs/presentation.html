@@ -1,0 +1,771 @@
+<!DOCTYPE html>
+<html lang="el">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Ψηφιακό Δίδυμο Κατοικίας — Σύντομη Παρουσίαση</title>
+<style>
+:root {
+  --paper: #f3efe6;
+  --paper-2: #ebe5da;
+  --ink: #1c242a;
+  --muted: #5f6a72;
+  --dim: #8b938f;
+  --line: #d3cabd;
+  --line-soft: #e1d9cc;
+  --accent: #a85c39;
+  --accent-soft: #f0e0d4;
+  --teal: #2e6d73;
+  --teal-soft: #dce8e8;
+  --white: #fffdf9;
+  --danger: #b3453c;
+  --amber: #b47a34;
+  --mono: "SFMono-Regular", "Cascadia Mono", Consolas, "Liberation Mono", monospace;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { width: 100%; height: 100%; }
+body {
+  background: #171b1d;
+  color: var(--ink);
+  font-family: var(--sans);
+  overflow: hidden;
+}
+a { color: var(--accent); text-decoration: none; }
+code, .mono { font-family: var(--mono); }
+
+.stage {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+.stage-inner {
+  position: relative;
+  width: 1280px;
+  height: 720px;
+  transform: scale(var(--scale, 1));
+  transform-origin: center;
+  flex: 0 0 auto;
+}
+.slide {
+  position: absolute;
+  inset: 0;
+  display: none;
+  flex-direction: column;
+  padding: 42px 54px 32px;
+  background:
+    linear-gradient(rgba(211, 202, 189, 0.12) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(211, 202, 189, 0.12) 1px, transparent 1px),
+    var(--paper);
+  background-size: 36px 36px, 36px 36px, auto;
+  color: var(--ink);
+  overflow: hidden;
+}
+.slide.active { display: flex; }
+.slide::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 4px;
+  background: var(--accent);
+}
+.slide:nth-child(3n)::before { background: var(--teal); }
+.slide:nth-child(3n + 1)::before { background: var(--accent); }
+
+.slide-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  margin-bottom: 20px;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 9px;
+  letter-spacing: 0.9px;
+  text-transform: uppercase;
+}
+.slide-head .brandline { color: var(--accent); }
+.slide-head .pageno { color: var(--dim); }
+.slide-body { flex: 1; min-height: 0; }
+.slide-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  margin-top: 18px;
+  padding-top: 9px;
+  border-top: 1px solid var(--line);
+  color: var(--dim);
+  font-family: var(--mono);
+  font-size: 8px;
+  letter-spacing: 0.4px;
+}
+
+.kicker {
+  color: var(--accent);
+  font-family: var(--mono);
+  font-size: 9px;
+  line-height: 1.4;
+  letter-spacing: 1.2px;
+  text-transform: uppercase;
+}
+h1 {
+  margin-top: 14px;
+  color: var(--ink);
+  font-size: 62px;
+  font-weight: 600;
+  line-height: 0.98;
+  letter-spacing: -2.6px;
+}
+h1 .thin { font-weight: 300; color: var(--muted); }
+h2 {
+  margin-top: 6px;
+  color: var(--ink);
+  font-size: 36px;
+  font-weight: 600;
+  letter-spacing: -1.2px;
+}
+h3 {
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.1px;
+}
+.lede {
+  max-width: 620px;
+  margin-top: 18px;
+  color: var(--muted);
+  font-size: 16px;
+  line-height: 1.55;
+}
+.note {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.small { font-size: 9px; color: var(--dim); }
+.mono-label {
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 9px;
+  letter-spacing: 0.45px;
+}
+.tagrow { display: flex; gap: 7px; flex-wrap: wrap; margin-top: 24px; }
+.tag {
+  padding: 4px 7px;
+  border: 1px solid var(--line);
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 8px;
+  letter-spacing: 0.35px;
+  text-transform: uppercase;
+}
+.tag.accent { border-color: rgba(168, 92, 57, 0.45); color: var(--accent); }
+.tag.teal { border-color: rgba(46, 109, 115, 0.4); color: var(--teal); }
+
+/* title */
+.title-slide { justify-content: space-between; }
+.title-grid { display: grid; grid-template-columns: 0.96fr 1.04fr; gap: 42px; align-items: center; flex: 1; min-height: 0; }
+.title-copy { padding-top: 16px; }
+.title-copy h1 { font-size: 72px; }
+.title-copy .lede { max-width: 530px; }
+.title-shot {
+  position: relative;
+  height: 420px;
+  border: 1px solid #2d3538;
+  background: #080b0f;
+  box-shadow: 0 18px 48px rgba(35, 29, 22, 0.2);
+}
+.title-shot img { width: 100%; height: 100%; object-fit: cover; object-position: top; display: block; }
+.title-shot::after {
+  content: "LIVE TWIN / RECORDER / POLICY ENGINE";
+  position: absolute;
+  left: 10px;
+  bottom: 8px;
+  color: rgba(243, 239, 230, 0.72);
+  font-family: var(--mono);
+  font-size: 8px;
+  letter-spacing: 0.5px;
+}
+.title-foot { border-top: 1px solid var(--line); }
+
+/* generic columns */
+.cols { display: grid; gap: 30px; align-items: start; }
+.cols.two { grid-template-columns: 1fr 1fr; }
+.cols.asym { grid-template-columns: 0.85fr 1.15fr; }
+.cols.three { grid-template-columns: repeat(3, 1fr); }
+.cols.four { grid-template-columns: repeat(4, 1fr); }
+
+.card {
+  padding: 12px 13px;
+  border: 1px solid var(--line);
+  background: rgba(255, 253, 249, 0.55);
+}
+.card .index {
+  color: var(--dim);
+  font-family: var(--mono);
+  font-size: 8px;
+  letter-spacing: 0.6px;
+}
+.card h3 { margin-top: 5px; }
+.card p { margin-top: 5px; color: var(--muted); font-size: 10px; line-height: 1.45; }
+.card .value {
+  display: block;
+  margin-top: 8px;
+  color: var(--accent);
+  font-family: var(--mono);
+  font-size: 14px;
+  letter-spacing: -0.3px;
+}
+.card.teal .value { color: var(--teal); }
+
+.stat {
+  padding: 12px 13px;
+  border-left: 2px solid var(--accent);
+  background: rgba(255, 253, 249, 0.5);
+}
+.stat:nth-child(2) { border-left-color: var(--teal); }
+.stat:nth-child(3) { border-left-color: var(--amber); }
+.stat:nth-child(4) { border-left-color: var(--ink); }
+.stat strong { display: block; color: var(--ink); font-family: var(--mono); font-size: 34px; font-weight: 500; letter-spacing: -1.4px; }
+.stat span { display: block; margin-top: 3px; color: var(--muted); font-size: 10px; line-height: 1.4; }
+
+.bullets { list-style: none; display: flex; flex-direction: column; gap: 11px; }
+.bullets li { position: relative; padding-left: 14px; color: var(--muted); font-size: 12px; line-height: 1.5; }
+.bullets li::before { content: ""; position: absolute; top: 7px; left: 0; width: 5px; height: 5px; background: var(--accent); }
+.bullets.teal li::before { background: var(--teal); }
+.bullets strong { color: var(--ink); font-weight: 600; }
+
+.shot {
+  display: block;
+  width: 100%;
+  border: 1px solid #2d3538;
+  background: #080b0f;
+  object-fit: cover;
+  object-position: top;
+}
+.shot-frame {
+  border: 1px solid var(--line);
+  padding: 5px;
+  background: rgba(255, 253, 249, 0.5);
+}
+.shot-frame .caption {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 5px;
+  color: var(--dim);
+  font-family: var(--mono);
+  font-size: 7px;
+  letter-spacing: 0.2px;
+}
+
+/* diagram */
+.diagram-frame {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 270px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  background: var(--white);
+}
+.diagram-frame img { width: 100%; height: 100%; object-fit: contain; }
+.flow-note { margin-top: 12px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.flow-note div { padding-left: 9px; border-left: 1px solid var(--line); color: var(--muted); font-size: 9px; line-height: 1.45; }
+.flow-note strong { display: block; color: var(--ink); font-family: var(--mono); font-size: 8px; font-weight: 500; letter-spacing: 0.25px; }
+
+/* sensor grid */
+.sensor-card {
+  min-height: 160px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  background: rgba(255, 253, 249, 0.62);
+}
+.sensor-card .code { color: var(--accent); font-family: var(--mono); font-size: 8px; }
+.sensor-card h3 { margin-top: 6px; font-size: 14px; }
+.sensor-card .fields { margin-top: 9px; color: var(--muted); font-family: var(--mono); font-size: 9px; line-height: 1.65; }
+.sensor-card .interval { display: block; margin-top: 9px; color: var(--dim); font-family: var(--mono); font-size: 8px; }
+.sensor-card:nth-child(2n) .code { color: var(--teal); }
+
+/* policy table */
+.policy-table { width: 100%; border-collapse: collapse; font-size: 10px; }
+.policy-table th {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--ink);
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 8px;
+  font-weight: 500;
+  letter-spacing: 0.35px;
+  text-align: left;
+  text-transform: uppercase;
+}
+.policy-table td { padding: 8px; border-bottom: 1px solid var(--line-soft); color: var(--muted); vertical-align: top; line-height: 1.35; }
+.policy-table td:first-child { color: var(--ink); font-weight: 600; }
+.policy-table td:nth-child(2) { font-family: var(--mono); font-size: 9px; }
+.policy-table td:nth-child(3) { font-family: var(--mono); font-size: 9px; color: var(--teal); }
+
+/* scenarios */
+.scenario-list { display: flex; flex-direction: column; gap: 7px; }
+.scenario-row {
+  display: grid;
+  grid-template-columns: 84px 1fr 62px;
+  gap: 9px;
+  align-items: center;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  background: rgba(255, 253, 249, 0.45);
+}
+.scenario-row b { font-family: var(--mono); font-size: 9px; font-weight: 500; color: var(--ink); }
+.scenario-row span { color: var(--muted); font-size: 9px; }
+.scenario-row i { color: var(--accent); font-family: var(--mono); font-size: 8px; font-style: normal; text-align: right; }
+.fault-box { margin-top: 16px; padding: 12px; border-left: 2px solid var(--danger); background: rgba(255, 253, 249, 0.55); }
+.fault-box h3 { color: var(--danger); }
+.fault-box p { margin-top: 5px; color: var(--muted); font-size: 10px; line-height: 1.5; }
+.fault-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; margin-top: 9px; }
+.fault-grid div { border: 1px solid var(--line); padding: 6px; color: var(--muted); font-family: var(--mono); font-size: 8px; line-height: 1.4; }
+.fault-grid b { display: block; color: var(--ink); font-weight: 500; }
+
+/* math */
+.equation-box { padding: 11px 12px; border-left: 2px solid var(--accent); background: rgba(255, 253, 249, 0.6); font-family: var(--mono); font-size: 10px; line-height: 1.7; color: var(--ink); }
+.equation-box + .equation-box { margin-top: 6px; border-left-color: var(--teal); }
+.equation-box .eq-label { display: inline-block; width: 55px; color: var(--dim); font-size: 8px; letter-spacing: 0.3px; }
+.param-list { display: grid; grid-template-columns: 1fr 1fr; gap: 5px 14px; margin-top: 11px; font-family: var(--mono); font-size: 8px; color: var(--muted); }
+.param-list span { border-bottom: 1px solid var(--line-soft); padding-bottom: 3px; }
+.param-list b { color: var(--ink); font-weight: 500; }
+
+/* validation */
+.big-check { display: flex; align-items: baseline; gap: 8px; padding: 12px; border: 1px solid var(--line); background: rgba(255, 253, 249, 0.55); }
+.big-check strong { color: var(--teal); font-family: var(--mono); font-size: 34px; font-weight: 500; letter-spacing: -1px; }
+.big-check span { color: var(--muted); font-size: 10px; line-height: 1.35; }
+.stack-list { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 12px; }
+.stack-list span { padding: 4px 6px; border: 1px solid var(--line); color: var(--muted); font-family: var(--mono); font-size: 8px; }
+
+/* navigation */
+.nav {
+  position: fixed;
+  right: 16px;
+  bottom: 14px;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #bdc4c7;
+  font-family: var(--mono);
+  font-size: 9px;
+}
+.nav button {
+  width: 28px;
+  height: 23px;
+  border: 1px solid #41494c;
+  background: #202629;
+  color: #cdd2d3;
+  cursor: pointer;
+}
+.nav button:hover { border-color: #a85c39; color: #f2d6c7; }
+.nav .count { min-width: 46px; text-align: center; letter-spacing: 0.4px; }
+.progress {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: #262c2f;
+  z-index: 60;
+}
+.progress span { display: block; height: 100%; width: 0; background: #a85c39; transition: width 0.2s ease; }
+
+/* print */
+@page { size: 13.333in 7.5in; margin: 0; }
+@media print {
+  body { background: #fff; overflow: visible; }
+  .stage { position: static; display: block; overflow: visible; }
+  .stage-inner { width: auto; height: auto; transform: none; }
+  .slide {
+    position: relative;
+    display: flex !important;
+    width: 1280px;
+    height: 720px;
+    page-break-after: always;
+    break-after: page;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  .slide:last-child { page-break-after: auto; break-after: auto; }
+  .nav, .progress { display: none !important; }
+}
+
+@media (max-width: 900px) {
+  body { overflow: auto; }
+  .stage { position: relative; min-height: 100vh; }
+  .nav { position: fixed; }
+}
+</style>
+</head>
+<body>
+<div class="stage">
+  <div class="stage-inner" id="stage-inner">
+
+    <section class="slide title-slide active" data-title="Ψηφιακό Δίδυμο Κατοικίας">
+      <div class="slide-head">
+        <span class="brandline">NEXUS / SMART HOME DIGITAL TWIN</span>
+        <span>01 / 11</span>
+      </div>
+      <div class="title-grid">
+        <div class="title-copy">
+          <span class="kicker">ΣΥΝΤΟΜΗ ΠΑΡΟΥΣΙΑΣΗ / SYSTEM DEMO</span>
+          <h1>Ψηφιακό<br><span class="thin">Δίδυμο</span><br>Κατοικίας</h1>
+          <p class="lede">Πέντε εικονικοί αισθητήρες, πέντε πολιτικές αυτοματισμού, ένα τρισδιάστατο σπίτι και ένα μαθηματικό μοντέλο που εξηγεί τη θερμική συμπεριφορά του.</p>
+          <div class="tagrow">
+            <span class="tag accent">SIMULATED DATA</span>
+            <span class="tag">5 SENSORS</span>
+            <span class="tag">5 POLICIES</span>
+            <span class="tag teal">3R2C MODEL</span>
+          </div>
+        </div>
+        <div class="title-shot">
+          <img src="screenshots/dashboard-idle.png" alt="Dashboard του ψηφιακού διδύμου" />
+        </div>
+      </div>
+      <div class="slide-foot">
+        <span>Τεχνολογίες: Docker · MQTT · Node.js · Three.js · Python</span>
+        <span>2026</span>
+      </div>
+    </section>
+
+    <section class="slide" data-title="Το σύστημα με μια ματιά">
+      <div class="slide-head"><span class="brandline">NEXUS / OVERVIEW</span><span>02 / 11</span></div>
+      <div class="slide-body">
+        <span class="kicker">ΤΙ ΕΙΝΑΙ / WHAT IT IS</span>
+        <h2>Ένα ψηφιακό αντίγραφο που δέχεται δεδομένα, αποφασίζει και αντιδρά.</h2>
+        <div class="cols two" style="margin-top: 25px;">
+          <div>
+            <p class="lede" style="margin-top:0; font-size:14px;">Το σύστημα προσομοιώνει ένα smart home. Οι αισθητήρες στέλνουν telemetry μέσω MQTT, ο backend εφαρμόζει policies και το web client απεικονίζει την κατάσταση σε 3D και σε panels.</p>
+            <ul class="bullets" style="margin-top:18px;">
+              <li><strong>Sensors publish.</strong> Κάθε αισθητήρας είναι ξεχωριστό Docker service.</li>
+              <li><strong>Backend decides.</strong> Data quality, policies, scenarios, recorder.</li>
+              <li><strong>Web renders.</strong> 3D twin, data panel, replay και policy lab.</li>
+              <li><strong>Model explains.</strong> Ένα 3R2C μοντέλο εξηγεί τη φυσική συμπεριφορά.</li>
+            </ul>
+          </div>
+          <div class="cols two" style="gap:8px;">
+            <div class="stat"><strong>05</strong><span>virtual sensors<br>σε Docker containers</span></div>
+            <div class="stat"><strong>05</strong><span>automation policies<br>με thresholds και hysteresis</span></div>
+            <div class="stat"><strong>48</strong><span>end-to-end checks<br>στο smoke test</span></div>
+            <div class="stat"><strong>3R2C</strong><span>θερμικό μοντέλο<br>για το Model Lab</span></div>
+          </div>
+        </div>
+        <div class="flow-note" style="margin-top:28px;">
+          <div><strong>SENSORS</strong>πραγματικά containers, εικονικά δεδομένα</div>
+          <div><strong>POLICIES</strong>καθοριστικοί κανόνες, όχι “AI”</div>
+          <div><strong>DATA</strong>recorder, replay και dry-run lab</div>
+        </div>
+      </div>
+      <div class="slide-foot"><span>Όλα τα δεδομένα είναι synthetic — όχι πραγματικό σύστημα ασφαλείας.</span><span>02</span></div>
+    </section>
+
+    <section class="slide" data-title="Αρχιτεκτονική">
+      <div class="slide-head"><span class="brandline">NEXUS / ARCHITECTURE</span><span>03 / 11</span></div>
+      <div class="slide-body">
+        <span class="kicker">ΠΩΣ ΚΥΚΛΟΦΟΡΟΥΝ ΤΑ ΔΕΔΟΜΕΝΑ / DATA FLOW</span>
+        <h2>Από τον αισθητήρα στην απόφαση και πίσω στο σπίτι.</h2>
+        <div class="diagram-frame" style="margin-top:17px;">
+          <img src="digital-twin.svg" alt="Mermaid diagram της αρχιτεκτονικής" />
+        </div>
+        <div class="flow-note">
+          <div><strong>TELEMETRY</strong>Τα sensors δημοσιεύουν JSON στο MQTT. Ο backend δεν γράφει μετρήσεις στη θέση τους.</div>
+          <div><strong>DECISION</strong>Ο policy engine ελέγχει data quality, thresholds και hysteresis και στέλνει actuator state.</div>
+          <div><strong>PRESENTATION</strong>REST + WebSocket τροφοδοτούν το 3D twin, το data panel και το Model Lab.</div>
+        </div>
+      </div>
+      <div class="slide-foot"><span>Mermaid source: digital-twin.mmd · rendered: digital-twin.svg</span><span>03</span></div>
+    </section>
+
+    <section class="slide" data-title="Αισθητήρες">
+      <div class="slide-head"><span class="brandline">NEXUS / SENSORS</span><span>04 / 11</span></div>
+      <div class="slide-body">
+        <span class="kicker">ΠΕΝΤΕ ΑΙΣΘΗΤΗΡΕΣ / FIVE DOCKER SERVICES</span>
+        <h2>Κάθε αισθητήρας είναι ανεξάρτητο container.</h2>
+        <div class="cols three" style="margin-top:20px; row-gap:8px; column-gap:8px;">
+          <div class="sensor-card"><span class="code">01 / sensor-climate</span><h3>Climate</h3><div class="fields">temperature °C<br>moisture % RH</div><span class="interval">κάθε 3 s · smooth drift</span></div>
+          <div class="sensor-card"><span class="code">02 / sensor-air</span><h3>Air quality</h3><div class="fields">smoke_level ppm<br>co2_ppm · pressure hPa</div><span class="interval">κάθε 3 s · ventilation policy</span></div>
+          <div class="sensor-card"><span class="code">03 / dummy-ai-camera</span><h3>Edge vision</h3><div class="fields">fire_found · confidence<br>smoke_visible</div><span class="interval">κάθε 2 s · edge metadata</span></div>
+          <div class="sensor-card"><span class="code">04 / sensor-occupancy</span><h3>Occupancy</h3><div class="fields">occupied · people<br>lux</div><span class="interval">κάθε 3 s · lighting policy</span></div>
+          <div class="sensor-card"><span class="code">05 / sensor-energy</span><h3>Energy</h3><div class="fields">power_kw · voltage<br>energy_today_kwh</div><span class="interval">κάθε 3 s · peak-demand policy</span></div>
+          <div class="sensor-card" style="border-style:dashed; background:transparent;"><span class="code">MQTT CONTRACT</span><h3>JSON + metadata</h3><div class="fields">sensor_id · scenario<br>timestamp · request_id</div><span class="interval">retained scenario control</span></div>
+        </div>
+        <p class="note" style="margin-top:16px;">Οι αισθητήρες παράγουν ρεαλιστικές, ομαλές τιμές με θόρυβο και πρώτης τάξης δυναμική. Δεν στέλνουν πραγματικά δεδομένα από φυσικό σπίτι.</p>
+      </div>
+      <div class="slide-foot"><span>home/sensors/# · QoS 1 · JSON</span><span>04</span></div>
+    </section>
+
+    <section class="slide" data-title="Πολιτικές">
+      <div class="slide-head"><span class="brandline">NEXUS / POLICY ENGINE</span><span>05 / 11</span></div>
+      <div class="slide-body">
+        <span class="kicker">ΠΕΝΤΕ ΠΟΛΙΤΙΚΕΣ / FIVE RULES</span>
+        <h2>Ντετερμινιστικοί κανόνες με thresholds και hysteresis.</h2>
+        <table class="policy-table" style="margin-top:18px;">
+          <thead><tr><th>Policy</th><th>Ενεργοποίηση (trip)</th><th>Απενεργοποίηση (clear)</th><th>Actuator</th></tr></thead>
+          <tbody>
+            <tr><td>Fire safety</td><td>fire_found OR smoke &gt; 100 ppm</td><td>no fire AND smoke ≤ 85 ppm</td><td>alarm</td></tr>
+            <tr><td>Climate comfort</td><td>T &gt; 28 °C AND RH &gt; 60 %</td><td>T &lt; 27 °C OR RH &lt; 57 %</td><td>hvac</td></tr>
+            <tr><td>Fresh-air ventilation</td><td>smoke &gt; 40 ppm OR CO2 &gt; 900 ppm</td><td>smoke &lt; 30 AND CO2 &lt; 800</td><td>ventilation</td></tr>
+            <tr><td>Occupancy lighting</td><td>occupied AND lux &lt; 80</td><td>vacant OR lux ≥ 120</td><td>lighting</td></tr>
+            <tr><td>Peak-demand advisory</td><td>power &gt; 4.0 kW</td><td>power &lt; 3.2 kW</td><td>energy_alert</td></tr>
+          </tbody>
+        </table>
+        <div class="cols three" style="margin-top:18px;">
+          <div class="card"><span class="index">HYSTERESIS</span><p>Το clear threshold είναι διαφορετικό από το trip threshold, ώστε να μην υπάρχει chattering γύρω από μία τιμή.</p></div>
+          <div class="card teal"><span class="index">DEGRADED</span><p>Αν ένα sensor είναι unhealthy, η policy σημειώνεται DEGRADED και δεν χρησιμοποιεί ύποπτες τιμές.</p></div>
+          <div class="card"><span class="index">FAIL-SAFE HOLD</span><p>Ένας ενεργός alarm δεν σβήνει επειδή χάθηκε ο αισθητήρας· κρατιέται μέχρι να υπάρξει ασφαλής ένδειξη.</p></div>
+        </div>
+      </div>
+      <div class="slide-foot"><span>Οι αποφάσεις λαμβάνονται αποκλειστικά στον backend.</span><span>05</span></div>
+    </section>
+
+    <section class="slide" data-title="Σενάρια και faults">
+      <div class="slide-head"><span class="brandline">NEXUS / SCENARIOS</span><span>06 / 11</span></div>
+      <div class="slide-body">
+        <div class="cols asym">
+          <div>
+            <span class="kicker">SCENARIO INJECTION</span>
+            <h2>Προσομοιώνουμε καταστάσεις, όχι μόνο μετρήσεις.</h2>
+            <div class="scenario-list" style="margin-top:17px;">
+              <div class="scenario-row"><b>FIRE</b><span>καπνός, θερμότητα, vision fire</span><i>45 s</i></div>
+              <div class="scenario-row"><b>SMOKE</b><span>κρίσιμος καπνός χωρίς φλόγα</span><i>45 s</i></div>
+              <div class="scenario-row"><b>HEATWAVE</b><span>υψηλή θερμοκρασία και υγρασία</span><i>60 s</i></div>
+              <div class="scenario-row"><b>EVENING</b><span>παρουσία, χαμηλό φως, 4.7 kW</span><i>45 s</i></div>
+              <div class="scenario-row"><b>FAULT</b><span>spike / stuck / dropout</span><i>60 s</i></div>
+            </div>
+            <div class="fault-box">
+              <h3>Sensor fault = δοκιμή της ποιότητας δεδομένων</h3>
+              <p>Ο χρήστης επιλέγει sensor και τρόπο αστοχίας. Το backend ελέγχει plausibility, ακινησία και silence πριν εμπιστευτεί την τιμή.</p>
+              <div class="fault-grid">
+                <div><b>SPIKE</b>αδύνατες τιμές</div>
+                <div><b>STUCK</b>παγωμένες τιμές</div>
+                <div><b>DROPOUT</b>καμία μετάδοση</div>
+              </div>
+            </div>
+          </div>
+          <div class="shot-frame">
+            <img class="shot" src="screenshots/evening-peak.png" alt="Evening peak scenario" style="height:365px;" />
+            <div class="caption"><span>Evening peak / lighting + peak demand</span><span>live scenario</span></div>
+          </div>
+        </div>
+      </div>
+      <div class="slide-foot"><span>Κάθε σενάριο έχει countdown, auto-expiry και event audit.</span><span>06</span></div>
+    </section>
+
+    <section class="slide" data-title="3D Digital Twin">
+      <div class="slide-head"><span class="brandline">NEXUS / 3D TWIN</span><span>07 / 11</span></div>
+      <div class="slide-body">
+        <div class="cols asym">
+          <div>
+            <span class="kicker">ΟΠΤΙΚΟΠΟΙΗΣΗ / REACTIVE VISUALISATION</span>
+            <h2>Το σπίτι αντιδρά στην κατάσταση του συστήματος.</h2>
+            <ul class="bullets" style="margin-top:18px;">
+              <li><strong>Fire:</strong> κόκκινο pulsing, beacon, καπνός και σπινθήρες.</li>
+              <li><strong>HVAC:</strong> cyan outline, ανεμιστήρας και ψυχρό φως.</li>
+              <li><strong>Ventilation:</strong> roof turbine, teal glow.</li>
+              <li><strong>Lighting:</strong> ζεστά τζάμια και porch light.</li>
+              <li><strong>Peak demand:</strong> amber LED στον μετρητή ενέργειας.</li>
+            </ul>
+            <p class="note" style="margin-top:18px;">Three.js primitives, cached materials, no external 3D assets.</p>
+          </div>
+          <div class="shot-frame">
+            <img class="shot" src="screenshots/fire-drill.png" alt="Fire drill 3D twin" style="height:400px;" />
+            <div class="caption"><span>Fire drill / alarm + ventilation</span><span>reactive twin</span></div>
+          </div>
+        </div>
+      </div>
+      <div class="slide-foot"><span>Η φυσική κατάσταση και η οπτική αναπαράσταση είναι συγχρονισμένες.</span><span>07</span></div>
+    </section>
+
+    <section class="slide" data-title="Data panel">
+      <div class="slide-head"><span class="brandline">NEXUS / DATA</span><span>08 / 11</span></div>
+      <div class="slide-body">
+        <div class="cols asym">
+          <div>
+            <span class="kicker">RECORDER / REPLAY / POLICY LAB</span>
+            <h2>Τα δεδομένα δεν χάνονται — και μπορούν να δοκιμαστούν.</h2>
+            <ul class="bullets" style="margin-top:17px;">
+              <li><strong>Recorder:</strong> JSONL στο backend volume, 720-sample ring, sampling κάθε 2 s.</li>
+              <li><strong>Replay:</strong> historical frame, 0.5×–4×, step controls, return live.</li>
+              <li><strong>Policy lab:</strong> αλλάζω readings και κάνω dry-run πέντε policies.</li>
+              <li><strong>Preview:</strong> το 3D δείχνει το υποθετικό αποτέλεσμα, χωρίς να αλλάζει live actuators.</li>
+            </ul>
+            <div class="flow-note" style="grid-template-columns:1fr; margin-top:18px;">
+              <div><strong>READ-ONLY</strong>Το lab δεν δημοσιεύει MQTT και δεν αλλάζει live policy state.</div>
+            </div>
+          </div>
+          <div class="shot-frame">
+            <img class="shot" src="screenshots/policy-lab.png" alt="Policy lab" style="height:400px;" />
+            <div class="caption"><span>Policy lab / modified readings</span><span>dry run</span></div>
+          </div>
+        </div>
+      </div>
+      <div class="slide-foot"><span>Αποθήκευση, ανάκληση και υποθετική δοκιμή σε ένα panel.</span><span>08</span></div>
+    </section>
+
+    <section class="slide" data-title="Μαθηματικό μοντέλο">
+      <div class="slide-head"><span class="brandline">NEXUS / PHYSICAL MODEL</span><span>09 / 11</span></div>
+      <div class="slide-body">
+        <span class="kicker">ΤΟ ΣΠΙΤΙ ΩΣ ΔΥΝΑΜΙΚΟ ΣΥΣΤΗΜΑ / 3R2C</span>
+        <h2>Δύο θερμικές χωρητικότητες, τρεις θερμικές διαδρομές.</h2>
+        <div class="cols two" style="margin-top:16px;">
+          <div>
+            <div class="equation-box"><span class="eq-label">AIR</span>C<sub>a</sub> dT<sub>a</sub>/dt = (UA<sub>env</sub> + UA<sub>inf</sub>)(T<sub>o</sub> − T<sub>a</sub>) + UA<sub>am</sub>(T<sub>m</sub> − T<sub>a</sub>) + Q<sub>solar</sub> + Q<sub>int</sub> + Q<sub>HVAC</sub></div>
+            <div class="equation-box"><span class="eq-label">MASS</span>C<sub>m</sub> dT<sub>m</sub>/dt = UA<sub>am</sub>(T<sub>a</sub> − T<sub>m</sub>) + UA<sub>mo</sub>(T<sub>o</sub> − T<sub>m</sub>) + Q<sub>solar,m</sub></div>
+            <div class="equation-box"><span class="eq-label">MOISTURE</span>dw/dt = ACH/3600 · (w<sub>o</sub> − w) + (G<sub>w</sub> − G<sub>dehum</sub>)/m<sub>air</sub></div>
+            <div class="equation-box"><span class="eq-label">CO<sub>2</sub></span>dC/dt = ACH/3600 · (C<sub>o</sub> − C) + nG<sub>CO2</sub>/V</div>
+          </div>
+          <div>
+            <ul class="bullets teal">
+              <li><strong>HVAC:</strong> deadband thermostat + COP → ηλεκτρική ισχύς.</li>
+              <li><strong>Ψυχρομετρία:</strong> humidity ratio → RH με Tetens.</li>
+              <li><strong>Αριθμητική:</strong> explicit Euler, βήμα 60 s.</li>
+              <li><strong>Έξοδοι:</strong> θερμοκρασία, RH, CO2, kWh, comfort %.</li>
+            </ul>
+            <div class="param-list">
+              <span><b>C<sub>a</sub></b> 1.2 MJ/K</span>
+              <span><b>C<sub>m</sub></b> 25 MJ/K</span>
+              <span><b>UA<sub>env</sub></b> 80 W/K</span>
+              <span><b>UA<sub>am</sub></b> 450 W/K</span>
+              <span><b>ACH</b> 0.6</span>
+              <span><b>COP</b> 3.2</span>
+            </div>
+            <p class="small" style="margin-top:14px;">Αναλυτική τεκμηρίωση: <a href="MODEL.md">docs/MODEL.md</a></p>
+          </div>
+        </div>
+        <div class="flow-note" style="margin-top:24px;">
+          <div><strong>ASSUMPTION</strong>Μία well-mixed ζώνη· δύο θερμικές μάζες· lumped UA.</div>
+          <div><strong>DRIVING</strong>Weather, solar, occupancy, HVAC και εξωτερικός αέρας.</div>
+          <div><strong>OUTPUT</strong>T, RH, CO₂, kWh, comfort % — έτοιμα για σύγκριση.</div>
+        </div>
+      </div>
+      <div class="slide-foot"><span>Το μοντέλο είναι screening model, όχι calibrated ψηφιακό αντίγραφο πραγματικού κτηρίου.</span><span>09</span></div>
+    </section>
+
+    <section class="slide" data-title="Model Lab">
+      <div class="slide-head"><span class="brandline">NEXUS / MODEL LAB</span><span>10 / 11</span></div>
+      <div class="slide-body">
+        <div class="cols asym">
+          <div>
+            <span class="kicker">ΔΙΑΔΡΑΣΤΙΚΗ ΠΡΟΣΟΜΟΙΩΣΗ</span>
+            <h2>Αλλάζουμε παραμέτρους και βλέπουμε το αποτέλεσμα.</h2>
+            <ul class="bullets" style="margin-top:17px;">
+              <li>Presets: hot day, mild day, evening.</li>
+              <li>Weather, envelope, capacitances, ACH, occupancy, HVAC.</li>
+              <li>24 h προσομοίωση και τέσσερα γραφήματα.</li>
+              <li>Seed από το live twin, CSV export.</li>
+            </ul>
+            <div class="tagrow" style="margin-top:18px;">
+              <span class="tag accent">KPI / COMFORT</span>
+              <span class="tag teal">CSV</span>
+              <span class="tag">INTERACTIVE</span>
+            </div>
+            <p class="small" style="margin-top:16px;">Άνοιγμα: <a href="http://localhost:3000/model.html">localhost:3000/model.html</a></p>
+          </div>
+          <div class="shot-frame">
+            <img class="shot" src="screenshots/model-lab-charts.png" alt="Model Lab charts" style="height:410px; object-fit:cover;" />
+            <div class="caption"><span>24 h simulation / thermal + air quality</span><span>3R2C</span></div>
+          </div>
+        </div>
+      </div>
+      <div class="slide-foot"><span>Οι εξισώσεις, τα γραφήματα και ο CSV κώδικας είναι το ίδιο μοντέλο.</span><span>10</span></div>
+    </section>
+
+    <section class="slide" data-title="Έλεγχος και σύνοψη">
+      <div class="slide-head"><span class="brandline">NEXUS / VALIDATION</span><span>11 / 11</span></div>
+      <div class="slide-body">
+        <span class="kicker">ΑΠΟΤΕΛΕΣΜΑΤΑ / WHAT WAS VERIFIED</span>
+        <h2>Ένα ολοκληρωμένο, ελεγμένο demo — ρητά προσομοιωμένο.</h2>
+        <div class="cols two" style="margin-top:20px;">
+          <div>
+            <div class="cols two" style="gap:8px;">
+              <div class="big-check"><strong>48</strong><span>end-to-end checks<br>sensors · policies · faults</span></div>
+              <div class="big-check"><strong>6</strong><span>model unit tests<br>physics · bounds · CSV</span></div>
+            </div>
+            <div class="stack-list">
+              <span>Docker Compose</span><span>MQTT / Mosquitto</span><span>Node.js</span><span>WebSocket</span><span>Three.js</span><span>Python</span>
+            </div>
+            <div class="fault-box" style="margin-top:17px; border-left-color:var(--amber);">
+              <h3>Περιορισμοί</h3>
+              <p>Single-zone model, synthetic data, χωρίς real hardware, calibrated measurements ή PMV/PPD. Κατάλληλο για εκπαιδευτική επίδειξη, όχι για πραγματικό building control.</p>
+            </div>
+          </div>
+          <div>
+            <div class="card">
+              <span class="index">DEMO</span>
+              <h3>Τι να δοκιμάσετε</h3>
+              <p style="font-size:11px;">1. Fire drill → 3D red pulse + alarm + ventilation.<br>2. Sensor fault / air / spike → data-quality badges + DEGRADED policies.<br>3. Data panel → replay ένα παλιό frame.<br>4. Model Lab → αλλάξτε setpoint και τρέξτε ξανά.</p>
+            </div>
+            <div class="card" style="margin-top:8px; border-left:2px solid var(--accent);">
+              <span class="index">LIVE</span>
+              <h3 style="font-family:var(--mono); font-size:13px;">localhost:3000</h3>
+              <p>Model Lab: <span class="mono">/model.html</span></p>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="slide-foot"><span>Ευχαριστώ / Thank you · NEXUS Digital Twin</span><span>11</span></div>
+    </section>
+
+  </div>
+</div>
+
+<div class="nav">
+  <button id="prev" type="button" aria-label="Προηγούμενη διαφάνεια">←</button>
+  <span class="count" id="count">1 / 11</span>
+  <button id="next" type="button" aria-label="Επόμενη διαφάνεια">→</button>
+</div>
+<div class="progress"><span id="progress-fill"></span></div>
+
+<script>
+(function () {
+  var slides = Array.prototype.slice.call(document.querySelectorAll('.slide'));
+  var current = 0;
+  var scale = 1;
+
+  function fit() {
+    scale = Math.min((window.innerWidth - 32) / 1280, (window.innerHeight - 32) / 720);
+    document.documentElement.style.setProperty('--scale', String(scale));
+  }
+
+  function show(index) {
+    current = Math.max(0, Math.min(slides.length - 1, index));
+    slides.forEach(function (slide, i) {
+      slide.classList.toggle('active', i === current);
+    });
+    document.getElementById('count').textContent = (current + 1) + ' / ' + slides.length;
+    document.getElementById('progress-fill').style.width = ((current + 1) / slides.length) * 100 + '%';
+    if (history.replaceState) history.replaceState(null, '', '#' + (current + 1));
+  }
+
+  document.getElementById('prev').addEventListener('click', function () { show(current - 1); });
+  document.getElementById('next').addEventListener('click', function () { show(current + 1); });
+  document.addEventListener('keydown', function (event) {
+    if (event.key === 'ArrowRight' || event.key === 'PageDown' || event.key === ' ') show(current + 1);
+    if (event.key === 'ArrowLeft' || event.key === 'PageUp') show(current - 1);
+    if (event.key === 'Home') show(0);
+    if (event.key === 'End') show(slides.length - 1);
+  });
+  window.addEventListener('resize', fit);
+  window.addEventListener('hashchange', function () {
+    var h = parseInt((location.hash || '#1').slice(1), 10);
+    if (Number.isFinite(h)) show(h - 1);
+  });
+
+  var initial = parseInt((location.hash || '#1').slice(1), 10);
+  fit();
+  show(Number.isFinite(initial) ? initial - 1 : 0);
+})();
+</script>
+</body>
+</html>
